@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import path from 'node:path'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { METHODS } from './service.js'
@@ -14,19 +14,41 @@ function help () {
   for (const [name, { about, input }] of Object.entries(METHODS)) {
     console.log(`  ${name.replaceAll('_', '-')} ${Object.entries(input).map(([k, s]) => s.safeParse(undefined).success ? `[${flag(k)}]` : flag(k)).join(' ')}\n      ${about}`)
   }
-  console.log('\n  open     Open the window in your browser\n  setup    Show how to connect Claude Code, Codex and other tools\n  mcp      Run as an MCP server\n  start    Start the background service\n  stop     Stop it')
+  console.log('\n  open     Open the window in your browser\n  connect [claude] [codex] [agy]\n           Connect the agents on this PC, all of them if you name none\n  setup    Show how to connect them by hand\n  mcp      Run as an MCP server\n  start    Start the background service\n  stop     Stop it')
+}
+
+const CLI = fileURLToPath(import.meta.url)
+const AGENTS = {
+  claude: { title: 'Claude Code', add: ['mcp', 'add', '--scope', 'user', 'crosssession', '--'], remove: ['mcp', 'remove', '--scope', 'user', 'crosssession'] },
+  codex: { title: 'Codex', add: ['mcp', 'add', 'crosssession', '--'] },
+  agy: { title: 'Antigravity', add: ['mcp', 'add', 'crosssession', '--'] }
 }
 
 function setup () {
-  const cli = fileURLToPath(import.meta.url)
-  console.log(`Claude Code:
-  claude mcp add --scope user crosssession -- node "${cli}" mcp
+  console.log('Connect every agent found on this PC:\n  node src/cli.js connect\n\nOr one at a time:')
+  for (const [name, { title, add }] of Object.entries(AGENTS)) console.log(`  ${title}: ${name} ${add.join(' ')} node "${CLI}" mcp --as ${name}`)
+  console.log(`\nAnything else that supports MCP (Cursor, Gemini CLI, Windsurf, Cline, ...):
+${JSON.stringify({ mcpServers: { crosssession: { command: 'node', args: [CLI, 'mcp'] } } }, null, 2)}`)
+}
 
-Codex:
-  codex mcp add crosssession -- node "${cli}" mcp
+// These are .cmd files on Windows, which only run through a shell. Everything is fixed text except our own path.
+function runAgent (name, args) {
+  if (process.platform !== 'win32') return spawnSync(name, args, { encoding: 'utf8' })
+  return spawnSync([name, ...args.map((a) => `"${a}"`)].join(' '), { shell: true, encoding: 'utf8', windowsHide: true })
+}
 
-Anything else that supports MCP (Cursor, Gemini CLI, Windsurf, Cline, ...):
-${JSON.stringify({ mcpServers: { crosssession: { command: 'node', args: [cli, 'mcp'] } } }, null, 2)}`)
+function connectAgents (only) {
+  if (/["%]/.test(CLI)) throw new Error('Move CrossSession to a folder without " or % in its name.')
+  for (const name of only) if (!Object.hasOwn(AGENTS, name)) throw new Error(`Unknown agent ${name}. Choose from ${Object.keys(AGENTS).join(', ')}.`)
+  for (const [name, { title, add, remove }] of Object.entries(AGENTS)) {
+    if (only.length && !only.includes(name)) continue
+    if (runAgent(name, ['--version']).status !== 0) { console.log(`${title}: not found`); continue }
+    if (remove) runAgent(name, remove) // it refuses to replace an existing entry
+    const { status, stderr } = runAgent(name, [...add, 'node', CLI, 'mcp', '--as', name])
+    console.log(`${title}: ${status === 0 ? 'connected' : `failed. ${stderr?.trim()}`}`)
+    if (status !== 0) process.exitCode = 1
+  }
+  console.log('Restart any agent that is already open.')
 }
 
 // The link carries a code that works once, for one minute.
@@ -59,7 +81,8 @@ async function main () {
   const [command = 'help', ...args] = process.argv.slice(2)
   if (['help', '--help', '-h'].includes(command)) return help()
   if (command === 'setup') return setup()
-  if (command === 'mcp') return (await import('./mcp.js')).runMcp()
+  if (command === 'mcp') return (await import('./mcp.js')).runMcp(args[0] === '--as' ? args[1] : undefined)
+  if (command === 'connect') return connectAgents(args)
   if (command === 'start') { (await client('cli')).close(); return console.log('Running.') }
   if (command === 'open') {
     const link = await client('cli')

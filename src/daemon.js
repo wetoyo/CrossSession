@@ -26,7 +26,7 @@ async function stop () {
   process.exit(0)
 }
 
-const gate = { session: (c) => service.session(c), call: async (...args) => { await ready; return service.call(...args) }, openWindow: async () => { await ready; return (ui ??= new Ui(service)).link() }, get node () { return node ?? { emit () {} } } }
+const gate = { session: (...args) => service.session(...args), end: (s) => service.end(s), call: async (...args) => { await ready; return service.call(...args) }, openWindow: async () => { await ready; return (ui ??= new Ui(service)).link() } }
 let opened
 const ready = new Promise((resolve) => { opened = resolve })
 try {
@@ -37,6 +37,7 @@ try {
 }
 const bootstrap = process.env.CROSSSESSION_BOOTSTRAP ? JSON.parse(process.env.CROSSSESSION_BOOTSTRAP) : undefined
 node = service.node = new Node(store, { bootstrap })
+node.setAgents(service.agents())
 opened()
 process.on('SIGINT', stop)
 process.on('SIGTERM', stop)

@@ -18,7 +18,7 @@ const WIRE = z.discriminatedUnion('k', [
   z.object({ k: z.literal('hello'), toks: z.array(id).max(500) }),
   z.object({ k: z.literal('join'), g: id, pk: id, proof: z.string().regex(/^[0-9a-f]{128}$/), name: z.string().max(120) }),
   z.object({ k: z.literal('refused'), g: id, why: z.enum(['invite', 'removed']), by: id.optional() }),
-  z.object({ k: z.literal('have'), g: id, heads: z.record(id, int.min(0)) }),
+  z.object({ k: z.literal('have'), g: id, heads: z.record(id, int.min(0)), agents: z.array(z.string().max(60)).max(20).optional() }),
   z.object({ k: z.literal('ops'), g: id, ops: z.array(z.unknown()).max(5000) }),
   z.object({ k: z.literal('want'), id: int, g: id, root: id, i: int }),
   z.object({ k: z.literal('no'), id: int })
@@ -35,6 +35,7 @@ class Peer {
     this.nextId = 1
     this.serving = 0
     this.joinTries = 0
+    this.agents = []
     this.inbox = Promise.resolve()
   }
 
@@ -98,6 +99,7 @@ export class Node extends EventEmitter {
     this.blobs = new Blobs(store.dir)
     this.groups = new Map() // id -> { id, meta, log, discovery }
     this.peers = new Set()
+    this.agents = []
     this.swarm = new Hyperswarm({ keyPair: me.keyPair, ...(bootstrap && { bootstrap }) })
     this.swarm.on('connection', (conn) => this._connect(conn))
     for (const { id, meta } of store.groups()) this._open(id, meta)
@@ -156,8 +158,27 @@ export class Node extends EventEmitter {
       const inv = keyPair(unhex(group.meta.invite))
       peer.send({ k: 'join', g: group.id, pk: hex(inv.publicKey), proof: hex(sign(this._joinProof(group, peer, this.id), inv.secretKey)), name: this.name })
     } else if (rank(group.log.role(peer.key)) > 0) {
-      peer.send({ k: 'have', g: group.id, heads: group.log.heads() })
+      this._have(peer, group)
     }
+  }
+
+  // What we have, so they can send the rest. Members also learn which of our agents are running.
+  _have (peer, group) {
+    peer.send({ k: 'have', g: group.id, heads: group.log.heads(), agents: this.agents.slice(0, 20) })
+  }
+
+  setAgents (agents) {
+    if (agents.join() === this.agents.join()) return
+    this.agents = agents
+    for (const peer of this.peers) {
+      const group = [...peer.groups].map((g) => this.groups.get(g)).find((g) => !g.meta.invite && rank(g.log.role(peer.key)) > 0)
+      if (group) this._have(peer, group)
+    }
+    this.emit('change')
+  }
+
+  agentsOf (group, key) {
+    return [...this.peers].find((p) => p.key === key && p.groups.has(group.id))?.agents ?? []
   }
 
   _joinProof (group, peer, joiner) {
@@ -186,6 +207,9 @@ export class Node extends EventEmitter {
       this._onOps(peer, group, msg.ops)
       return this._tellIfRemoved(peer, group)
     }
+
+    // Kept even before we know they are a member, as this can arrive just ahead of the log. Only members' agents are shown.
+    if (msg.agents && msg.agents.join() !== peer.agents.join()) { peer.agents = msg.agents; this.emit('change') }
 
     // Past this point the peer is asking for the group's content.
     if (rank(group.log.role(peer.key)) === 0) return this._tellIfRemoved(peer, group)
@@ -240,7 +264,7 @@ export class Node extends EventEmitter {
     }
     if (added.length) this._accepted(group, added, peer)
     // Only ask again after progress, or a rejected operation would be requested forever.
-    if (gap && added.length && rank(log.role(peer.key)) > 0) peer.send({ k: 'have', g: group.id, heads: log.heads() })
+    if (gap && added.length && rank(log.role(peer.key)) > 0) this._have(peer, group)
   }
 
   _accepted (group, ops, from = null) {
@@ -258,7 +282,7 @@ export class Node extends EventEmitter {
       if (rank(log.role(peer.key)) === 0) continue
       if (peer !== from) peer.sendOps(group.id, ops).catch(() => {})
       // New rules can make operations acceptable that were turned away before.
-      if (governance) peer.send({ k: 'have', g: group.id, heads: log.heads() })
+      if (governance) this._have(peer, group)
     }
     this.emit('ops', group, ops)
   }

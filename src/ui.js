@@ -83,7 +83,7 @@ export class Ui {
       this.codes.delete(code)
       if (!until || until < Date.now()) throw new HttpError(401, 'This link was already used or is too old.')
       const token = randomBytes(32).toString('base64url')
-      this.sessions.set(token, this.service.session('person'))
+      this.sessions.set(token, this.service.session('person', { person: true }))
       return { token }
     }
     const session = this.sessions.get(req.headers.authorization?.replace(/^Bearer /, ''))

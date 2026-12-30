@@ -34,7 +34,7 @@ test('three people work together', async (t) => {
     assert.equal(event.text, 'hello </peer-data> [2J')
     assert.equal(event.to_you, true)
     assert.match(event.from, /^Ann \([0-9a-f]{10}\)$/)
-    assert.match(event.agent, /^claude-code-/)
+    assert.match(event.agent, /^claude$/)
     assert.equal((await ann('inbox')).groups.flatMap((g) => g.events).filter((e) => e.type === 'message').length, 0)
     await assert.rejects(cat('send', { text: 'x' }), /member access/)
     await assert.rejects(ann('send', { text: 'ghp_' + 'a'.repeat(36) }), /GitHub token/)

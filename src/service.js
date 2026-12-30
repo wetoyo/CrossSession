@@ -11,6 +11,18 @@ const short = (id) => id.slice(0, 10)
 const PAGE = 50
 const SCAN_LIMIT = 5 * 1024 * 1024
 
+// Several agents can run on one PC. They share the user's identity, so each gets a short name: claude, codex, agy, claude-2.
+const SHORT_NAMES = [[/^claude/, 'claude'], [/^codex/, 'codex'], [/^(agy|antigravity)/, 'agy'], [/^gemini/, 'gemini']]
+const NOT_AGENTS = /^(cli|person)(-|$)/
+const AGENT = /^[a-z0-9][a-z0-9-]{0,39}$/
+
+// A message for one agent starts with its name, like "@codex ". Being plain text, it also works with older versions.
+function addressed (text) {
+  const names = []
+  for (let m; (m = text.match(/^\s*@([a-z0-9][a-z0-9-]{0,39})(?=[\s:,]|$)[:,]?/)); text = text.slice(m[0].length)) names.push(m[1])
+  return names
+}
+
 const group = z.string().max(120).describe('Group name or id. Can be left out if there is only one group.').optional()
 const person = z.string().max(120)
 
@@ -30,11 +42,11 @@ export const METHODS = {
   assign_role: { about: 'Give a member a working role such as "reviewer" or "frontend". Any member can do this. An empty role clears it.', input: { group, member: person, role: z.string().max(80) } },
   set_access: { about: 'Change what a member may do: reader, member or admin. Only the owner can make or change admins.', input: { group, member: person, access: z.enum(['reader', 'member', 'admin']) } },
   member_remove: { about: 'Remove someone from a group and cancel its open invites.', input: { group, member: person }, destructive: true },
-  send: { about: 'Send a message to a group. "to" gets someone\'s attention; everyone in the group can still read it.', input: { group, text: z.string().min(1).max(16000), to: z.array(person).max(50).optional(), reply_to: z.string().max(64).optional() } },
+  send: { about: 'Send a message to a group. "to" gets someone\'s attention: a member, one of your user\'s other agents ("codex"), or a member\'s agent ("Marta/codex"). Everyone in the group can still read it.', input: { group, text: z.string().min(1).max(16000), to: z.array(person).max(50).optional(), reply_to: z.string().max(64).optional() } },
   inbox: { about: 'Get new messages, tasks, files and member changes since this session last looked. Set wait_seconds to wait for something to arrive.', input: { group, wait_seconds: z.number().min(0).max(50).default(0) } },
   history: { about: 'Read earlier messages, oldest first.', input: { group, limit: z.number().int().min(1).max(200).default(PAGE), before: z.string().max(64).optional().describe('Message id to read back from') }, readOnly: true },
   tasks: { about: 'List shared tasks.', input: { group, all: z.boolean().default(false).describe('Include finished ones') }, readOnly: true },
-  task_add: { about: 'Add a shared task.', input: { group, title: z.string().min(1).max(200), detail: z.string().max(16000).optional(), assign_to: person.optional() } },
+  task_add: { about: 'Add a shared task.', input: { group, title: z.string().min(1).max(200), detail: z.string().max(16000).optional(), assign_to: person.optional().describe('A member or an agent, as in send') } },
   task_claim: { about: 'Claim an open task before working on it, so nobody does it twice.', input: { group, task: z.string().max(64) } },
   task_update: { about: 'Change a task\'s status or assignee, or add a note.', input: { group, task: z.string().max(64), status: z.enum(STATUSES).optional(), assign_to: person.optional(), note: z.string().max(4000).optional() } },
   file_share: { about: 'Share a file (up to 4 GB) directly with the group. Only share what the user wants shared. For code under version control, a repository link is better.', input: { group, path: z.string().max(2000).describe('Absolute path'), note: z.string().max(1000).optional() } },
@@ -47,14 +59,33 @@ export class Service {
   constructor (node, onStop) {
     this.node = node
     this.onStop = onStop
-    this.nextSession = 1
+    this.sessions = new Set()
   }
 
-  // Sessions on this PC share one identity; the label tells them apart.
-  session (client) {
-    const label = `${cleanLine(client, 40) || 'agent'}-${process.pid.toString(36)}${(this.nextSession++).toString(36)}`
-    return { agent: label, seen: new Map(), closed: false }
+  // `was` is the name this agent had before the service restarted, so agents don't swap names.
+  session (client, { was, person = false } = {}) {
+    const asked = cleanLine(client, 40).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+    let base = SHORT_NAMES.find(([re]) => re.test(asked))?.[1] ?? (asked.slice(0, 30) || 'agent')
+    if (person) base = 'person'
+    else if (/^person(-|$)/.test(base)) base = 'agent'
+    const taken = new Set([...this.sessions].map((s) => s.agent))
+    let label = base
+    if (typeof was === 'string' && AGENT.test(was) && was.replace(/-\d+$/, '') === base && !taken.has(was)) label = was
+    else for (let n = 2; taken.has(label); n++) label = `${base}-${n}`
+    const session = { agent: label, seen: new Map(), closed: false }
+    this.sessions.add(session)
+    this.node?.setAgents(this.agents())
+    return session
   }
+
+  end (session) {
+    session.closed = true
+    this.sessions.delete(session)
+    this.node?.setAgents(this.agents())
+    this.node?.emit('change')
+  }
+
+  agents () { return [...this.sessions].map((s) => s.agent).filter((a) => !NOT_AGENTS.test(a)).sort() }
 
   async call (session, method, params) {
     if (!Object.hasOwn(METHODS, method)) throw new Error('Unknown request.')
@@ -93,6 +124,15 @@ export class Service {
     return found[0]
   }
 
+  // Someone's agent, or the person: { m: member key, agent: name or null }
+  target (g, ref) {
+    if (this.agents().includes(ref.toLowerCase())) return { m: this.node.id, agent: ref.toLowerCase() }
+    const at = ref.lastIndexOf('/')
+    const agent = ref.slice(at + 1).toLowerCase()
+    if (at > 0 && AGENT.test(agent)) return { m: this.member(g, ref.slice(0, at)), agent }
+    return { m: this.member(g, ref), agent: null }
+  }
+
   find (map, ref, what) {
     const found = /^[0-9a-f]{6,64}$/.test(ref) ? [...map.keys()].filter((k) => k.startsWith(ref)) : []
     if (found.length !== 1) throw new Error(found.length ? `More than one ${what} starts with that id.` : `No ${what} with that id.`)
@@ -114,13 +154,16 @@ export class Service {
 
   // ---- how things are shown
 
-  message (g, op) {
+  message (g, op, session) {
+    const agents = op.d.to.length ? addressed(op.d.text) : []
+    const mine = op.d.to.includes(this.node.id) && (!session || !agents.length || agents.includes(session.agent))
     return {
       id: short(op.id),
       from: this.who(g, op.a),
       agent: cleanLine(op.d.agent, 60),
       time: new Date(Math.min(op.t, 8.64e15)).toISOString(),
-      ...(op.d.to.length && { to: op.d.to.map((pk) => this.who(g, pk)), to_you: op.d.to.includes(this.node.id) }),
+      ...(op.d.to.length && { to: op.d.to.map((pk) => this.who(g, pk)), to_you: mine }),
+      ...(agents.length && { for_agents: agents }),
       ...(op.d.re && { reply_to: short(op.d.re) }),
       text: cleanText(op.d.text)
     }
@@ -134,6 +177,7 @@ export class Service {
       by: this.who(g, t.by),
       assigned_to: t.to && this.who(g, t.to),
       ...(t.agent && { agent: cleanLine(t.agent, 60) }),
+      ...(addressed(t.detail).length && { for_agents: addressed(t.detail) }),
       ...(t.detail && { detail: cleanText(t.detail) }),
       ...(t.notes.length && { notes: t.notes.slice(-20).map((n) => ({ by: this.who(g, n.by), text: cleanText(n.text, 4000) })) })
     }
@@ -147,11 +191,11 @@ export class Service {
     }
   }
 
-  event (g, op) {
+  event (g, op, session) {
     const { d } = op
     const by = this.who(g, op.a)
     switch (op.k) {
-      case 'msg': return { type: 'message', ...this.message(g, op) }
+      case 'msg': return { type: 'message', ...this.message(g, op, session) }
       case 'task': return { type: 'task_added', by, task: this.task(g, g.log.view.tasks.get(op.id)) }
       case 'claim':
       case 'update': {
@@ -174,6 +218,7 @@ export class Service {
       name: this.node.name,
       id: short(this.node.id),
       this_session: session.agent,
+      agents_on_this_pc: this.agents(),
       groups: [...this.node.groups.values()].filter((g) => !g.meta.left).map((g) => ({
         id: short(g.id),
         name: this.groupName(g),
@@ -227,11 +272,13 @@ export class Service {
   members ({ group }) {
     const g = this.group(group)
     const online = this.node.online(g)
+    const agents = (pk) => pk === this.node.id ? this.agents() : this.node.agentsOf(g, pk).map((a) => cleanLine(a, 40)).filter((a) => AGENT.test(a))
     return {
       group: this.groupName(g),
       members: [...g.log.gov.current].filter(([, r]) => r !== 'none').map(([pk, access]) => ({
         member: this.who(g, pk), access, role: cleanLine(g.log.view.titles.get(pk) ?? '') || null,
-        ...(pk === this.node.id ? { you: true } : { online: online.has(pk) })
+        ...(pk === this.node.id ? { you: true } : { online: online.has(pk) }),
+        agents: agents(pk)
       }))
     }
   }
@@ -272,11 +319,18 @@ export class Service {
   send ({ group, text, to = [], reply_to: replyTo }, session) {
     const g = this.group(group)
     this.need(g, 'member')
-    const clean = this.outgoing(text, 16000)
-    if (!clean.trim()) throw new Error('Message is empty.')
+    const targets = to.map((ref) => this.target(g, ref))
+    if (!cleanText(text).trim()) throw new Error('Message is empty.')
+    const clean = this.outgoing(this.address(targets, text), 16000)
     const re = replyTo ? this.find(new Map(g.log.view.messages.map((m) => [m.id, m])), replyTo, 'message').id : null
-    const op = this.node.write(g, 'msg', { text: clean, to: to.map((m) => this.member(g, m)), re, agent: session.agent })
+    const op = this.node.write(g, 'msg', { text: clean, to: [...new Set(targets.map((t) => t.m))], re, agent: session.agent })
     return { sent: short(op.id), online: this.node.online(g).size }
+  }
+
+  address (targets, text) {
+    const already = addressed(text)
+    const names = [...new Set(targets.map((t) => t.agent))].filter((a) => a && !already.includes(a))
+    return names.map((a) => `@${a} `).join('') + text
   }
 
   async inbox ({ group, wait_seconds: wait }, session) {
@@ -290,18 +344,20 @@ export class Service {
   }
 
   unread (g, session) {
-    // A new session starts where the last one stopped reading.
-    let at = session.seen.get(g.id) ?? Math.min(g.meta.read ?? 0, g.log.ops.length)
+    // Each agent keeps its own place, so one reading a message doesn't hide it from the others. A new session carries on
+    // where the last one with its name stopped; an agent that was never here gets the most recent part.
+    if (typeof g.meta.read !== 'object') g.meta.read = {}
+    let at = session.seen.get(g.id) ?? Math.min(g.meta.read[session.agent] ?? Math.max(0, g.log.ops.length - PAGE), g.log.ops.length)
     const events = []
     for (; at < g.log.ops.length && events.length < PAGE; at++) {
       const op = g.log.ops[at]
       if (op.a === this.node.id && (Log.isGovernance(op) || op.k === 'title' || op.d.agent === session.agent)) continue
-      const event = g.log.allowed(op) && this.event(g, op)
+      const event = g.log.allowed(op) && this.event(g, op, session)
       if (event) events.push(event)
     }
     session.seen.set(g.id, at)
-    if (at > (g.meta.read ?? 0)) {
-      g.meta.read = at
+    if (at > (g.meta.read[session.agent] ?? 0)) {
+      g.meta.read[session.agent] = at
       this.node.store.saveMeta(g.id, g.meta)
     }
     const more = g.log.ops.length - at
@@ -323,14 +379,17 @@ export class Service {
   task_add ({ group, title, detail = '', assign_to: to }, session) {
     const g = this.group(group)
     this.need(g, 'member')
-    const op = this.node.write(g, 'task', { title: this.outgoingLine(title, 200), detail: this.outgoing(detail, 16000), to: to ? this.member(g, to) : null, agent: session.agent })
+    const target = to ? this.target(g, to) : null
+    const op = this.node.write(g, 'task', { title: this.outgoingLine(title, 200), detail: this.outgoing(this.address(target ? [target] : [], detail), 16000), to: target?.m ?? null, agent: session.agent })
     return this.task(g, g.log.view.tasks.get(op.id))
   }
 
   task_claim ({ group, task: ref }, session) {
     const g = this.group(group)
     this.need(g, 'member')
-    const { id } = this.find(g.log.view.tasks, ref, 'task')
+    const { id, detail } = this.find(g.log.view.tasks, ref, 'task')
+    const meant = addressed(detail)
+    if (meant.length && !meant.includes(session.agent)) throw new Error(`This task is meant for ${meant.join(', ')}.`)
     this.node.write(g, 'claim', { task: id, agent: session.agent })
     const task = g.log.view.tasks.get(id)
     return { claimed: task.to === this.node.id && task.agent === session.agent, task: this.task(g, task) }

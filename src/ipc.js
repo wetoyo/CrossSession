@@ -50,12 +50,12 @@ export async function serve (dir, service) {
     const nonce = randomBytes(16).toString('hex')
     let session = null
     const timer = setTimeout(() => session || socket.destroy(), 5000)
-    socket.on('close', () => { clearTimeout(timer); sockets.delete(socket); if (session) { session.closed = true; service.node.emit('change') } })
+    socket.on('close', () => { clearTimeout(timer); sockets.delete(socket); if (session) service.end(session) })
     const send = lines(socket, (msg) => {
       if (!session) {
         if (!same(msg.mac, mac(key, 'client', nonce, msg.nonce))) return socket.destroy()
-        session = service.session(msg.client)
-        return send({ mac: mac(key, 'server', nonce, msg.nonce) })
+        session = service.session(msg.client, { was: msg.was })
+        return send({ mac: mac(key, 'server', nonce, msg.nonce), name: session.agent })
       }
       // Opening the window is for the person at this PC, so it isn't one of the operations agents get as tools.
       const result = msg.method === 'open_window' ? service.openWindow() : service.call(session, msg.method, msg.params)
@@ -84,7 +84,7 @@ const alive = (address) => new Promise((resolve) => {
   s.on('error', () => resolve(false))
 })
 
-function connect (dir, client) {
+function connect (dir, client, was) {
   return new Promise((resolve, reject) => {
     const socket = net.connect(endpoint(dir))
     const mine = randomBytes(16).toString('hex')
@@ -103,13 +103,14 @@ function connect (dir, client) {
     const send = lines(socket, (msg) => {
       if (!nonce) {
         nonce = String(msg.nonce)
-        return send({ client, nonce: mine, mac: mac(token(dir), 'client', nonce, mine) })
+        return send({ client, was, nonce: mine, mac: mac(token(dir), 'client', nonce, mine) })
       }
       if (!ready) {
         if (!same(msg.mac, mac(token(dir), 'server', nonce, mine))) return socket.destroy()
         ready = true
         clearTimeout(timer)
         return resolve({
+          name: msg.name,
           get open () { return !socket.destroyed },
           close: () => socket.end(),
           call: (method, params) => new Promise((resolve, reject) => {
@@ -142,8 +143,8 @@ function startService (dir) {
   }).on('error', direct).unref()
 }
 
-export async function client (name, { start = true, dir = dataDir() } = {}) {
-  try { return await connect(dir, name) } catch (e) {
+export async function client (name, { start = true, dir = dataDir(), was } = {}) {
+  try { return await connect(dir, name, was) } catch (e) {
     if (!start || !['ENOENT', 'ECONNREFUSED'].includes(e.code)) throw e
   }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -151,7 +152,7 @@ export async function client (name, { start = true, dir = dataDir() } = {}) {
   let error
   for (let i = 0; i < 75; i++) {
     await new Promise((resolve) => setTimeout(resolve, 200))
-    try { return await connect(dir, name) } catch (e) { error = e }
+    try { return await connect(dir, name, was) } catch (e) { error = e }
   }
   throw new Error(`The local service did not start (${error.message}). See ${path.join(dir, 'service.log')}`)
 }

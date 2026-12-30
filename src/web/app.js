@@ -241,11 +241,17 @@ const stop = () => ask({
 
 const everyone = () => state.members.map((m) => [m.member, m.you ? `${person(m.member).name} (you)` : m.member])
 
+// People, then each agent that is running.
+const receivers = () => state.members.flatMap((m) => [
+  ...(m.you ? [] : [[m.member, person(m.member).name]]),
+  ...m.agents.map((a) => [`${m.member}/${a}`, m.you ? `Your ${a}` : `${person(m.member).name}'s ${a}`])
+])
+
 const newTask = () => ask({
   title: 'New task', action: 'Add task',
   fields: [
     { label: 'Task', name: 'title', required: true, maxLength: 200 }, { label: 'Details (optional)', name: 'detail', big: true, maxLength: 16000 },
-    { label: 'For', name: 'to', options: [['', 'Whoever claims it'], ...everyone()] }
+    { label: 'For', name: 'to', options: [['', 'Whoever claims it'], ...everyone(), ...receivers().filter(([v]) => v.includes('/'))] }
   ],
   run: async (d) => { await api('task_add', { group: state.group, title: d.title, detail: d.detail, ...(d.to && { assign_to: d.to }) }) }
 })
@@ -359,7 +365,7 @@ function drawLog () {
       return el('article', { className: `msg${same ? ' next' : ''}${m.to_you ? ' foryou' : ''}` },
         same ? null : flag(who.id),
         same ? null : el('header', {}, el('b', { title: who.id }, who.name),
-          el('span', { className: 'small soft' }, m.agent.startsWith('person-') ? 'in person' : m.agent),
+          el('span', { className: 'small soft' }, /^person(-|$)/.test(m.agent) ? 'in person' : m.agent),
           el('time', { className: 'small soft', dateTime: m.time, title: time.toLocaleString() }, time.toLocaleString([], { hour: '2-digit', minute: '2-digit', ...(time.toDateString() !== new Date().toDateString() && { month: 'short', day: 'numeric' }) }))),
         el('div', { className: 'body' }, m.to && el('p', { className: 'small soft' }, `To ${m.to.map((t) => person(t).name).join(', ')}`), el('p', {}, m.text)))
     })
@@ -378,6 +384,7 @@ function people () {
         el('h3', {}, m.you ? `${who.name} (you)` : who.name),
         el('p', { className: 'small' }, m.role ? `${m.role} (${m.access})` : m.access[0].toUpperCase() + m.access.slice(1)),
         el('p', { className: 'small soft' }, `${m.you || m.online ? 'Online' : 'Offline'}, key ${who.id}`),
+        m.agents.length > 0 && el('p', { className: 'small' }, `Running ${m.agents.join(', ')}`),
         el('div', { className: 'row' },
           can('member') && el('button', { className: 'plain small', onclick: () => editPerson(m) }, m.you || !removable ? 'Set role' : 'Role and access'),
           removable && el('button', { className: 'plain small danger', onclick: () => removePerson(m) }, 'Remove'))))
@@ -395,7 +402,7 @@ function tasks () {
       const who = t.assigned_to && person(t.assigned_to)
       return el('div', { className: 'item' },
         el('div', { className: 'row' }, el('span', { className: `status ${t.status}` }, t.status[0].toUpperCase() + t.status.slice(1)),
-          who && flag(who.id, true), el('span', { className: 'small grow' }, who ? `${who.name}${t.agent && !t.agent.startsWith('person-') ? `, ${t.agent}` : ''}` : 'Not claimed'),
+          who && flag(who.id, true), el('span', { className: 'small grow' }, who ? `${who.name}${t.agent && !/^person(-|$)/.test(t.agent) ? `, ${t.agent}` : ''}` : 'Not claimed', !t.agent && t.for_agents ? `, for ${t.for_agents.join(', ')}` : ''),
           can('member') && el('button', { className: 'plain small', onclick: () => editTask(t) }, 'Edit')),
         el('h3', {}, t.title),
         t.detail && el('p', { className: 'small' }, t.detail),
@@ -446,7 +453,7 @@ function render () {
         role: 'tab', className: key === 'talk' ? 'talktab' : '', 'aria-selected': String(state.tab === key), onclick: () => { state.tab = key; render(); document.querySelector('.panel').scrollTop = 0 }
       }, label.trim()))),
       el('div', { className: 'panel', role: 'tabpanel' }, { talk: people, people, tasks, files }[state.tab]())))
-    const options = [['', 'Everyone'], ...state.members.filter((m) => !m.you).map((m) => [m.member, person(m.member).name])]
+    const options = [['', 'Everyone'], ...receivers()]
     if (JSON.stringify(options) !== to.dataset.options) {
       const chosen = to.value
       to.replaceChildren(...options.map(([value, text]) => el('option', { value, title: value }, text)))

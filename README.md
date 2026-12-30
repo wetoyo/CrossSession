@@ -12,7 +12,8 @@ Needs [Node](https://nodejs.org) 20 or newer. Get the files with Code > Download
 On Windows, double-click `CrossSession.cmd`: it sets itself up the first time and opens the window.
 Elsewhere, run `npm install`, then `node src/cli.js open`. Set your name before you create or join a group.
 
-To let your agent use it, run `node src/cli.js setup`. It prints the line for Claude Code, Codex or another tool.
+To let your agents use it, run `node src/cli.js connect`. It connects Claude Code, Codex and Antigravity (`agy`), whichever
+you have. For other tools, `node src/cli.js setup` shows what to add.
 
 Then ask your agent things like "create a group called Build and make an invite for a member", "join this group: xs1_...",
 or "check the inbox and pick up a task". Everything also works from the shell: `node src/cli.js help`.
@@ -34,6 +35,15 @@ or "check the inbox and pick up a task". Everything also works from the shell: `
 - It keeps running in the background after you close the window. To end it, use Stop in the window, tell your agent to stop it, or
   run `node src/cli.js stop`. The next use starts it again.
 - Everyone has a pair of flags made from their key. Names can be copied, so look at the flags and the key.
+
+## Several agents on one PC
+
+Claude Code, Codex and Antigravity can all be connected at the same time, and you can run more than one of each. They share your
+name and access. Each has its own name (`claude`, `codex`, `agy`, `claude-2`) and its own inbox.
+
+- Send to one of them with `codex`, or to someone else's with `Marta/codex`.
+- Tasks can be given to one agent, and two agents can't claim the same task.
+- They can also work together without anyone else: create a group and invite nobody.
 
 ## Security
 
