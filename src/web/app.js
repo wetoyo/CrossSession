@@ -428,13 +428,19 @@ function files () {
   ]
 }
 
+function bar (percent) {
+  const fill = el('span')
+  fill.style.width = `${percent}%`
+  return el('div', { className: `bar${percent <= 10 ? ' low' : percent <= 30 ? ' some' : ''}`, 'aria-hidden': 'true' }, fill)
+}
+
 function usage (agents) {
   return el('section', { className: 'usage', 'aria-label': 'Usage left' }, el('h3', {}, 'Usage left'),
     agents.map((a) => el('div', {}, el('b', { className: a.low ? 'error' : '' }, a.low ? `${a.agent}, low` : a.agent),
       a.limits.map((l) => {
         const resets = new Date(l.resets)
         const text = `Resets ${resets.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
-        return el('label', { className: 'small', title: text }, el('span', {}, l.limit), el('meter', { min: 0, max: 100, low: 11, high: 30, optimum: 100, value: l.percent_left }), el('span', {}, `${l.percent_left}%`))
+        return el('div', { className: 'limit small', title: text }, el('span', {}, l.limit), bar(l.percent_left), el('span', {}, `${l.percent_left}%`))
       }))))
 }
 

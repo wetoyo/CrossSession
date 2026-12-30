@@ -49,18 +49,12 @@ textarea { resize: none; }
 .usage + .foot { margin-top: 0; }
 .groups > .foot:not(.usage + .foot) { margin-top: auto; }
 .usage h3 { font-size: 16px; }
-.usage label { display: grid; grid-template-columns: 52px minmax(0, 1fr) 36px; align-items: center; gap: 6px; }
-.usage label span:last-child { text-align: right; }
-meter { display: block; width: 100%; height: 8px; appearance: none; border: 0; border-radius: 2px; background: var(--line); }
-meter::-webkit-meter-inner-element { display: block; height: 8px; position: static; }
-meter::-webkit-meter-bar { display: block; height: 8px; min-height: 0; border: 0; overflow: hidden; border-radius: 2px; background: var(--line); }
-meter::-webkit-meter-optimum-value, meter::-webkit-meter-suboptimum-value, meter::-webkit-meter-even-less-good-value { height: 100%; }
-meter::-webkit-meter-optimum-value { background: var(--blue); }
-meter::-webkit-meter-suboptimum-value { background: var(--yellow); }
-meter::-webkit-meter-even-less-good-value { background: #d62b3a; }
-meter:-moz-meter-optimum::-moz-meter-bar { background: var(--blue); }
-meter:-moz-meter-sub-optimum::-moz-meter-bar { background: var(--yellow); }
-meter:-moz-meter-sub-sub-optimum::-moz-meter-bar { background: #d62b3a; }
+.limit { display: grid; grid-template-columns: 52px minmax(0, 1fr) 36px; align-items: center; gap: 6px; }
+.limit > span:last-child { text-align: right; }
+.bar { height: 8px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.bar span { display: block; height: 100%; background: var(--blue); }
+.bar.some span { background: var(--yellow); }
+.bar.low span { background: #d62b3a; }
 .me { display: flex; align-items: center; gap: 10px; text-align: left; border-color: transparent; background: none; padding: 8px; }
 .me b { display: block; font-weight: 600; overflow-wrap: anywhere; }
 
