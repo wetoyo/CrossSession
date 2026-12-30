@@ -15,12 +15,12 @@ export const CLI = fileURLToPath(new URL('../src/cli.js', import.meta.url))
 export const run = promisify(execFile)
 export const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crosssession-'))
 export let testnet
-export const env = (who) => ({ ...process.env, CROSSSESSION_HOME: path.join(root, who), CROSSSESSION_BOOTSTRAP: JSON.stringify(testnet.bootstrap), CROSSSESSION_FAKE_USAGE: path.join(root, `${who}-usage.json`) })
+export const env = (who) => ({ ...process.env, CROSSSESSION_HOME: path.join(root, who), CROSSSESSION_BOOTSTRAP: JSON.stringify(testnet.bootstrap), CROSSSESSION_FAKE_GRACE: '300', CROSSSESSION_FAKE_WORKER: fileURLToPath(new URL('./fake-worker.js', import.meta.url)), CROSSSESSION_FAKE_USAGE: path.join(root, `${who}-usage.json`) })
 const links = []
 
 export async function agent (who, name) {
   const mcp = new Client({ name, version: '1' })
-  await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'], env: env(who), stderr: 'inherit' }))
+  await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'], env: env(who), cwd: root, stderr: 'inherit' }))
   links.push(mcp)
   const call = async (tool, args = {}) => {
     const { isError, content: [{ text }, notice] } = await mcp.callTool({ name: tool, arguments: args })

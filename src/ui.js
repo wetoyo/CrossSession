@@ -98,6 +98,18 @@ export class Ui {
       return { version: this.version }
     }
     if (url.pathname === '/upload') return this._upload(req, url, session)
+    // Only here, not among the agents' tools: an agent must not be able to turn this on.
+    if (url.pathname === '/auto-start') {
+      const { on } = await body(req)
+      if (typeof on !== 'boolean') throw new HttpError(400, 'Expected on or off.')
+      this.service.worker.set(on)
+      return {}
+    }
+    if (url.pathname === '/stop-agent') {
+      await body(req)
+      this.service.worker.stop()
+      return {}
+    }
     if (url.pathname === '/show-downloads') {
       const { group } = await body(req)
       const dir = this.service.downloads(this.service.group(group))

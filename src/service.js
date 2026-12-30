@@ -7,6 +7,7 @@ import { cleanText, cleanLine, cleanFilename, findSecret, isSecretFile } from '.
 import { Log, rank, STATUSES } from './log.js'
 import { decodeInvite } from './crypto.js'
 import { Usage, summary } from './usage.js'
+import { Worker } from './worker.js'
 
 const short = (id) => id.slice(0, 10)
 const PAGE = 50
@@ -58,6 +59,7 @@ export const METHODS = {
     input: {
       summary: z.string().min(1).max(3500).describe('What is done, what is left, which folder and files, and how to check it'),
       title: z.string().max(200).optional().describe('Short name for the work, if it is not a claimed task'),
+      folder: z.string().max(1000).optional().describe('Absolute path of the project folder, if it is not the one you were started in. Stays on this PC.'),
       group, to: person.optional().describe('One of your user\'s agents, only to choose a certain one')
     }
   },
@@ -78,7 +80,7 @@ export class Service {
   }
 
   // `was` is the name this agent had before the service restarted, so agents don't swap names.
-  session (client, { was, person = false } = {}) {
+  session (client, { was, folder, person = false } = {}) {
     const asked = cleanLine(client, 40).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
     let base = SHORT_NAMES.find(([re]) => re.test(asked))?.[1] ?? (asked.slice(0, 30) || 'agent')
     if (person) base = 'person'
@@ -87,7 +89,7 @@ export class Service {
     let label = base
     if (typeof was === 'string' && AGENT.test(was) && was.replace(/-\d+$/, '') === base && !taken.has(was)) label = was
     else for (let n = 2; taken.has(label); n++) label = `${base}-${n}`
-    const session = { agent: label, seen: new Map(), closed: false }
+    const session = { agent: label, folder: typeof folder === 'string' ? folder : null, seen: new Map(), closed: false }
     this.sessions.add(session)
     this.node?.setAgents(this.agents())
     return session
@@ -96,16 +98,21 @@ export class Service {
   end (session) {
     session.closed = true
     this.sessions.delete(session)
-    if (this.node && !this.stopping && this.usageData?.low(kindOf(session.agent))) this.passOn(session.agent, 'closed while low on usage')
+    if (this.node && !this.stopping && this.usageData?.low(kindOf(session.agent))) this.passOn(session.agent, 'closed while low on usage', session.folder)
     this.node?.setAgents(this.agents())
     this.node?.emit('change')
   }
 
   startUsage () {
+    this.worker = new Worker(this.node.store.dir, {
+      find: (id) => this.startable(id),
+      finished: ({ task, kind }) => this.workerFinished(task, kind),
+      onChange: () => this.node.emit('change')
+    })
     this.usageData = new Usage(this.node.store.dir, {
-      wanted: () => Date.now() - this.watched < 60_000 ? ['claude', 'codex', 'agy'] : this.agents().map(kindOf),
+      wanted: () => this.worker.on || Date.now() - this.watched < 60_000 ? ['claude', 'codex', 'agy'] : this.agents().map(kindOf),
       onChange: () => {
-        for (const agent of this.agents()) if (this.usageData.empty(kindOf(agent))) this.passOn(agent, 'ran out of usage')
+        for (const s of [...this.sessions]) if (this.usageData.empty(kindOf(s.agent))) this.passOn(s.agent, 'ran out of usage', s.folder)
         this.node.emit('change')
       }
     })
@@ -126,7 +133,33 @@ export class Service {
   // Your own other agents, most usage left first. Same kind means same account, so claude never hands to claude-2.
   successor (agent) {
     const left = (a) => this.usageData?.left(kindOf(a)) ?? 0
-    return this.agents().filter((a) => kindOf(a) !== kindOf(agent) && !this.usageData?.low(kindOf(a))).sort((a, b) => left(b) - left(a))[0] ?? null
+    const best = (list) => list.filter((a) => kindOf(a) !== kindOf(agent) && !this.usageData?.low(kindOf(a))).sort((a, b) => left(b) - left(a))[0]
+    // One that isn't running only counts if we may start it and know it has usage left.
+    return best(this.agents()) ?? (this.worker?.on ? best((this.usageData?.all() ?? []).map((a) => a.agent)) : null) ?? null
+  }
+
+  taskById (id) {
+    for (const g of this.node.groups.values()) {
+      if (!g.meta.left && !g.meta.invite && g.log.view.tasks.has(id)) return { g, t: g.log.view.tasks.get(id) }
+    }
+    return null
+  }
+
+  // Only work written entirely by this user's own agents: nobody else's words may steer an agent that works unwatched.
+  startable (id) {
+    const { g, t } = this.taskById(id) ?? {}
+    const me = this.node.id
+    if (!t || t.status !== 'open' || t.agent || t.to !== me || t.by !== me || t.notes.some((n) => n.by !== me)) return null
+    const kind = kindOf(addressed(t.meant)[0] ?? '')
+    if (!['claude', 'codex', 'agy'].includes(kind) || this.usageData.low(kind)) return null
+    return { kind, title: cleanLine(t.title, 200), text: cleanText([t.detail, ...t.notes.slice(-5).map((n) => n.text)].filter(Boolean).join('\n\n'), 20000), g }
+  }
+
+  // It ended without finishing: put the task back, and leave it for the user instead of starting again.
+  workerFinished (id, kind) {
+    const { g, t } = this.taskById(id) ?? {}
+    if (!t || this.stopping || t.to !== this.node.id || !t.agent || kindOf(t.agent) !== kind || t.status !== 'doing') return
+    this.give([{ g, t }], t.agent, null, `${kind} was started for this but stopped before finishing. Check what is already done before continuing.`)
   }
 
   held (agent, groups = [...this.node.groups.values()]) {
@@ -142,8 +175,10 @@ export class Service {
   }
 
   // The agent couldn't hand off itself.
-  passOn (agent, why) {
-    this.give(this.held(agent), agent, this.successor(agent), `Passed on automatically: ${agent} ${why}. Check what is already done before continuing.`)
+  passOn (agent, why, folder) {
+    const held = this.held(agent)
+    this.give(held, agent, this.successor(agent), `Passed on automatically: ${agent} ${why}. Check what is already done before continuing.`)
+    for (const { t } of held) this.worker.offer(t.id, folder)
   }
 
   agents () { return [...this.sessions].map((s) => s.agent).filter((a) => !NOT_AGENTS.test(a)).sort() }
@@ -281,6 +316,8 @@ export class Service {
       this_session: session.agent,
       agents_on_this_pc: this.agents(),
       usage: this.usageData?.all() ?? [],
+      starts_idle_agents: !!this.worker?.on,
+      ...(this.worker?.running && { started_agent: { agent: this.worker.running.kind, task: this.worker.running.title } }),
       groups: [...this.node.groups.values()].filter((g) => !g.meta.left).map((g) => ({
         id: short(g.id),
         name: this.groupName(g),
@@ -454,7 +491,9 @@ export class Service {
     if (this.usageData?.low(kindOf(session.agent))) throw new Error('Your usage is too low to start a task. Leave it for another agent.')
     const { id, meant: text } = this.find(g.log.view.tasks, ref, 'task')
     const meant = addressed(text)
-    if (meant.length && !meant.includes(session.agent)) throw new Error(`This task is meant for ${meant.join(', ')}.`)
+    const run = this.worker?.running // it may be called codex-2 if you have codex open yourself
+    const started = run?.task === id && run.kind === kindOf(session.agent)
+    if (meant.length && !meant.includes(session.agent) && !started) throw new Error(`This task is meant for ${meant.join(', ')}.`)
     this.node.write(g, 'claim', { task: id, agent: session.agent })
     const task = g.log.view.tasks.get(id)
     return { claimed: task.to === this.node.id && task.agent === session.agent, task: this.task(g, task) }
@@ -477,13 +516,15 @@ export class Service {
     return { agents: all, ...(!all.some((a) => a.agent === 'claude') && { claude: 'Not known yet. It appears once Claude Code has answered with the CrossSession status line on.' }) }
   }
 
-  handoff ({ group, summary: text, title, to }, session) {
+  handoff ({ group, summary: text, title, to, folder }, session) {
+    folder ??= session.folder
     const clean = this.outgoing(text, 3500)
     const agent = to ? to.toLowerCase() : this.successor(session.agent)
     if (to && (!this.agents().includes(agent) || agent === session.agent)) throw new Error(`Choose one of your user's other agents: ${this.agents().filter((a) => a !== session.agent).join(', ') || 'none is running'}.`)
     if (to && this.usageData?.low(kindOf(agent))) throw new Error(`${agent} is low on usage too.`)
     const held = this.held(session.agent, group ? [this.group(group)] : undefined)
     let tasks
+    let ids = held.map(({ t }) => t.id)
     if (held.length) {
       this.give(held, session.agent, agent, clean)
       tasks = held.map(({ g, t }) => ({ group: this.groupName(g), ...this.task(g, g.log.view.tasks.get(t.id)) }))
@@ -494,7 +535,9 @@ export class Service {
         title: this.outgoingLine(title || `Continue work from ${session.agent}`, 200), detail: `${agent ? `@${agent} ` : ''}${clean}`, to: this.node.id, agent: session.agent
       })
       tasks = [{ group: this.groupName(g), ...this.task(g, g.log.view.tasks.get(op.id)) }]
+      ids = [op.id]
     }
+    for (const id of ids) this.worker?.offer(id, folder)
     session.handedOff = true
     return { handed_to: agent ?? 'Nobody yet: no other agent with enough usage is running. The next one to look can claim it.', tasks }
   }

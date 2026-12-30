@@ -21,6 +21,7 @@ let ui = null
 async function stop () {
   service.stopping = true
   service.usageData?.close()
+  service.worker?.close()
   setTimeout(() => process.exit(0), 5000).unref()
   await server?.close()
   await ui?.close()

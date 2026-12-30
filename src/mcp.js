@@ -24,7 +24,7 @@ export function wrap (result) {
 }
 
 export async function runMcp (as) {
-  const server = new McpServer({ name: 'crosssession', version: '0.3.0' }, { instructions: INSTRUCTIONS })
+  const server = new McpServer({ name: 'crosssession', version: '0.4.0' }, { instructions: INSTRUCTIONS })
   let link = null
   let name
   const connected = async () => {

@@ -434,14 +434,26 @@ function bar (percent) {
   return el('div', { className: `bar${percent <= 10 ? ' low' : percent <= 30 ? ' some' : ''}`, 'aria-hidden': 'true' }, fill)
 }
 
-function usage (agents) {
-  return el('section', { className: 'usage', 'aria-label': 'Usage left' }, el('h3', {}, 'Usage left'),
+function autoStart (box) {
+  if (!box.checked) return attempt(() => post('/auto-start', { on: false }), 'Automatic starting is off')
+  box.checked = false
+  ask({
+    title: 'Start idle agents automatically?', action: 'Turn on',
+    text: 'When one of your agents hands off work and nobody picks it up, another one starts by itself. It uses its own usage and can edit files in that project folder without asking you.',
+    run: async () => { await post('/auto-start', { on: true }) }
+  })
+}
+
+function usage ({ usage: agents, starts_idle_agents: on, started_agent: started }) {
+  return el('section', { className: 'usage', 'aria-label': 'Your agents' }, agents.length > 0 && el('h3', {}, 'Usage left'),
+    started && el('div', { className: 'started small' }, el('span', {}, `${started.agent} started on "${started.task}"`), el('button', { className: 'small danger', onclick: () => attempt(() => post('/stop-agent'), 'Stopping it') }, 'Stop agent')),
     agents.map((a) => el('div', {}, el('b', { className: a.low ? 'error' : '' }, a.low ? `${a.agent}, low` : a.agent),
       a.limits.map((l) => {
         const resets = new Date(l.resets)
         const text = `Resets ${resets.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
         return el('div', { className: 'limit small', title: text }, el('span', {}, l.limit), bar(l.percent_left), el('span', {}, `${l.percent_left}%`))
-      }))))
+      }))),
+    el('label', { className: 'small auto' }, el('input', { type: 'checkbox', checked: on, onchange: (e) => autoStart(e.target) }), 'Start idle agents for handed-off work'))
 }
 
 function render () {
@@ -487,7 +499,7 @@ function render () {
           el('span', {}, g.name), g.id !== group.id && fresh > 0 && el('span', { className: 'new', 'aria-label': `${fresh} new` }, String(fresh)))
       }),
       el('button', { className: 'plain', onclick: newGroup }, 'New group'), el('button', { className: 'plain', onclick: joinGroup }, 'Join a group'),
-      status.usage.length > 0 && usage(status.usage),
+      usage(status),
       el('div', { className: 'foot' },
         el('button', { className: 'me', onclick: rename, title: 'Change your name' }, flag(status.id), el('div', {}, el('b', {}, status.name), el('span', { className: 'small soft' }, 'Change name'))),
         el('button', { className: 'plain danger', onclick: stop }, 'Stop'))),
