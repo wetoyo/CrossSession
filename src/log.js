@@ -206,7 +206,7 @@ function computeView (log) {
     else if (op.k === 'title') titles.set(d.m, d.title)
     else if (op.k === 'file') files.set(op.id, op)
     else if (op.k === 'task') {
-      tasks.set(op.id, { id: op.id, title: d.title, detail: d.detail, by: op.a, to: d.to, agent: null, status: 'open', notes: [] })
+      tasks.set(op.id, { id: op.id, title: d.title, detail: d.detail, by: op.a, to: d.to, agent: null, status: 'open', notes: [], meant: d.detail })
     } else {
       const task = tasks.get(d.task)
       if (!task) continue
@@ -215,7 +215,7 @@ function computeView (log) {
         if (task.agent || (task.to && task.to !== op.a) || task.status === 'done' || task.status === 'dropped') continue
         Object.assign(task, { to: op.a, agent: d.agent, status: 'doing' })
       } else {
-        if (d.to !== undefined) Object.assign(task, { to: d.to, agent: null })
+        if (d.to !== undefined) Object.assign(task, { to: d.to, agent: null, meant: d.note ?? '' })
         if (d.status) task.status = d.status
         if (d.status === 'open') task.agent = null
         if (d.note) task.notes.push({ by: op.a, agent: d.agent, text: d.note })

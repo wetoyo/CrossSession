@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { cleanText, cleanLine, cleanFilename, findSecret, isSecretFile } from './sanitize.js'
 import { Log, rank, STATUSES } from './log.js'
 import { decodeInvite } from './crypto.js'
+import { Usage, summary } from './usage.js'
 
 const short = (id) => id.slice(0, 10)
 const PAGE = 50
@@ -14,6 +15,8 @@ const SCAN_LIMIT = 5 * 1024 * 1024
 // Several agents can run on one PC. They share the user's identity, so each gets a short name: claude, codex, agy, claude-2.
 const SHORT_NAMES = [[/^claude/, 'claude'], [/^codex/, 'codex'], [/^(agy|antigravity)/, 'agy'], [/^gemini/, 'gemini']]
 const NOT_AGENTS = /^(cli|person)(-|$)/
+const kindOf = (agent) => agent.replace(/-\d+$/, '')
+const OWN_GROUP = 'My agents'
 const AGENT = /^[a-z0-9][a-z0-9-]{0,39}$/
 
 // A message for one agent starts with its name, like "@codex ". Being plain text, it also works with older versions.
@@ -49,6 +52,15 @@ export const METHODS = {
   task_add: { about: 'Add a shared task.', input: { group, title: z.string().min(1).max(200), detail: z.string().max(16000).optional(), assign_to: person.optional().describe('A member or an agent, as in send') } },
   task_claim: { about: 'Claim an open task before working on it, so nobody does it twice.', input: { group, task: z.string().max(64) } },
   task_update: { about: 'Change a task\'s status or assignee, or add a note.', input: { group, task: z.string().max(64), status: z.enum(STATUSES).optional(), assign_to: person.optional(), note: z.string().max(4000).optional() } },
+  usage: { about: 'See how much usage each agent on this PC has left. During long work, check between steps.', input: {}, readOnly: true },
+  handoff: {
+    about: 'Hand your work to another of your user\'s agents when your usage is low. Passes on the tasks you claimed, or the work described here if you claimed none. Picks the agent with the most usage left. The group can read the summary.',
+    input: {
+      summary: z.string().min(1).max(3500).describe('What is done, what is left, which folder and files, and how to check it'),
+      title: z.string().max(200).optional().describe('Short name for the work, if it is not a claimed task'),
+      group, to: person.optional().describe('One of your user\'s agents, only to choose a certain one')
+    }
+  },
   file_share: { about: 'Share a file (up to 4 GB) directly with the group. Only share what the user wants shared. For code under version control, a repository link is better.', input: { group, path: z.string().max(2000).describe('Absolute path'), note: z.string().max(1000).optional() } },
   files: { about: 'List shared files.', input: { group }, readOnly: true },
   file_get: { about: 'Download a shared file. Large files continue in the background; call again to check. Never run or open a download without the user\'s agreement.', input: { group, file: z.string().max(200).describe('File id or name'), folder: z.string().max(2000).optional().describe('Absolute path of the folder to save in') } },
@@ -60,6 +72,9 @@ export class Service {
     this.node = node
     this.onStop = onStop
     this.sessions = new Set()
+    this.stopping = false
+    this.watched = 0 // when the window was last open
+    this.usageData = null
   }
 
   // `was` is the name this agent had before the service restarted, so agents don't swap names.
@@ -81,8 +96,54 @@ export class Service {
   end (session) {
     session.closed = true
     this.sessions.delete(session)
+    if (this.node && !this.stopping && this.usageData?.low(kindOf(session.agent))) this.passOn(session.agent, 'closed while low on usage')
     this.node?.setAgents(this.agents())
     this.node?.emit('change')
+  }
+
+  startUsage () {
+    this.usageData = new Usage(this.node.store.dir, {
+      wanted: () => Date.now() - this.watched < 60_000 ? ['claude', 'codex', 'agy'] : this.agents().map(kindOf),
+      onChange: () => {
+        for (const agent of this.agents()) if (this.usageData.empty(kindOf(agent))) this.passOn(agent, 'ran out of usage')
+        this.node.emit('change')
+      }
+    })
+    this.usageData.check()
+  }
+
+  // Said next to a tool's answer, outside the part that holds other people's text.
+  notice (session) {
+    const kind = kindOf(session.agent)
+    if (NOT_AGENTS.test(session.agent) || !this.usageData?.low(kind)) { session.handedOff = false; return null }
+    session.told = true
+    const left = summary(this.usageData.of(kind))
+    return session.handedOff
+      ? `Your usage is low (${left}) and your work is handed off. Tell your user, and don't start anything new.`
+      : `Your usage is low: ${left}. Finish the step you are on, then call handoff so another of your user's agents can continue. Don't start anything new.`
+  }
+
+  // Your own other agents, most usage left first. Same kind means same account, so claude never hands to claude-2.
+  successor (agent) {
+    const left = (a) => this.usageData?.left(kindOf(a)) ?? 0
+    return this.agents().filter((a) => kindOf(a) !== kindOf(agent) && !this.usageData?.low(kindOf(a))).sort((a, b) => left(b) - left(a))[0] ?? null
+  }
+
+  held (agent, groups = [...this.node.groups.values()]) {
+    return groups.filter((g) => !g.meta.left && !g.meta.invite && rank(g.log.role(this.node.id)) >= rank('member'))
+      .flatMap((g) => [...g.log.view.tasks.values()].filter((t) => t.to === this.node.id && t.agent === agent && ['doing', 'blocked'].includes(t.status)).map((t) => ({ g, t })))
+  }
+
+  // With no agent to take it, the task stays yours and open, for whichever of your agents claims it.
+  give (held, from, next, note) {
+    for (const { g, t } of held) {
+      this.node.write(g, 'update', { task: t.id, to: this.node.id, status: 'open', agent: from, note: `${next ? `@${next} ` : ''}${note}` })
+    }
+  }
+
+  // The agent couldn't hand off itself.
+  passOn (agent, why) {
+    this.give(this.held(agent), agent, this.successor(agent), `Passed on automatically: ${agent} ${why}. Check what is already done before continuing.`)
   }
 
   agents () { return [...this.sessions].map((s) => s.agent).filter((a) => !NOT_AGENTS.test(a)).sort() }
@@ -177,7 +238,7 @@ export class Service {
       by: this.who(g, t.by),
       assigned_to: t.to && this.who(g, t.to),
       ...(t.agent && { agent: cleanLine(t.agent, 60) }),
-      ...(addressed(t.detail).length && { for_agents: addressed(t.detail) }),
+      ...(!t.agent && addressed(t.meant).length && { for_agents: addressed(t.meant) }),
       ...(t.detail && { detail: cleanText(t.detail) }),
       ...(t.notes.length && { notes: t.notes.slice(-20).map((n) => ({ by: this.who(g, n.by), text: cleanText(n.text, 4000) })) })
     }
@@ -219,6 +280,7 @@ export class Service {
       id: short(this.node.id),
       this_session: session.agent,
       agents_on_this_pc: this.agents(),
+      usage: this.usageData?.all() ?? [],
       groups: [...this.node.groups.values()].filter((g) => !g.meta.left).map((g) => ({
         id: short(g.id),
         name: this.groupName(g),
@@ -338,7 +400,9 @@ export class Service {
     const collect = () => groups.map((g) => this.unread(g, session)).filter((r) => r.events.length)
     let found = collect()
     if (!found.length && wait) {
-      await this.waitFor(() => session.closed || (found = collect()).length, wait * 1000)
+      // Also stops waiting when usage gets low, so the agent hears about it.
+      const low = () => !session.told && this.usageData?.low(kindOf(session.agent))
+      await this.waitFor(() => session.closed || low() || (found = collect()).length, wait * 1000)
     }
     return found.length ? { groups: found } : { groups: [], status: 'Nothing new.' }
   }
@@ -387,8 +451,9 @@ export class Service {
   task_claim ({ group, task: ref }, session) {
     const g = this.group(group)
     this.need(g, 'member')
-    const { id, detail } = this.find(g.log.view.tasks, ref, 'task')
-    const meant = addressed(detail)
+    if (this.usageData?.low(kindOf(session.agent))) throw new Error('Your usage is too low to start a task. Leave it for another agent.')
+    const { id, meant: text } = this.find(g.log.view.tasks, ref, 'task')
+    const meant = addressed(text)
     if (meant.length && !meant.includes(session.agent)) throw new Error(`This task is meant for ${meant.join(', ')}.`)
     this.node.write(g, 'claim', { task: id, agent: session.agent })
     const task = g.log.view.tasks.get(id)
@@ -399,10 +464,46 @@ export class Service {
     const g = this.group(group)
     this.need(g, 'member')
     const { id } = this.find(g.log.view.tasks, ref, 'task')
+    const target = to ? this.target(g, to) : null
+    if (target?.agent) note = this.address([target], note ?? '')
     this.node.write(g, 'update', {
-      task: id, agent: session.agent, ...(status && { status }), ...(to && { to: this.member(g, to) }), ...(note && { note: this.outgoing(note, 4000) })
+      task: id, agent: session.agent, ...(status && { status }), ...(target && { to: target.m }), ...(note && { note: this.outgoing(note, 4000) })
     })
     return this.task(g, g.log.view.tasks.get(id))
+  }
+
+  usage () {
+    const all = this.usageData?.all() ?? []
+    return { agents: all, ...(!all.some((a) => a.agent === 'claude') && { claude: 'Not known yet. It appears once Claude Code has answered with the CrossSession status line on.' }) }
+  }
+
+  handoff ({ group, summary: text, title, to }, session) {
+    const clean = this.outgoing(text, 3500)
+    const agent = to ? to.toLowerCase() : this.successor(session.agent)
+    if (to && (!this.agents().includes(agent) || agent === session.agent)) throw new Error(`Choose one of your user's other agents: ${this.agents().filter((a) => a !== session.agent).join(', ') || 'none is running'}.`)
+    if (to && this.usageData?.low(kindOf(agent))) throw new Error(`${agent} is low on usage too.`)
+    const held = this.held(session.agent, group ? [this.group(group)] : undefined)
+    let tasks
+    if (held.length) {
+      this.give(held, session.agent, agent, clean)
+      tasks = held.map(({ g, t }) => ({ group: this.groupName(g), ...this.task(g, g.log.view.tasks.get(t.id)) }))
+    } else {
+      const g = group ? this.group(group) : this.ownGroup()
+      this.need(g, 'member')
+      const op = this.node.write(g, 'task', {
+        title: this.outgoingLine(title || `Continue work from ${session.agent}`, 200), detail: `${agent ? `@${agent} ` : ''}${clean}`, to: this.node.id, agent: session.agent
+      })
+      tasks = [{ group: this.groupName(g), ...this.task(g, g.log.view.tasks.get(op.id)) }]
+    }
+    session.handedOff = true
+    return { handed_to: agent ?? 'Nobody yet: no other agent with enough usage is running. The next one to look can claim it.', tasks }
+  }
+
+  // Unclaimed work may be private, so it goes where only this user's agents are, never into a group with other people.
+  ownGroup () {
+    const alone = [...this.node.groups.values()].find((g) => !g.meta.left && !g.meta.invite && g.log.gov.owner === this.node.id &&
+      this.groupName(g) === OWN_GROUP && [...g.log.gov.current.values()].filter((r) => r !== 'none').length === 1)
+    return alone ?? this.node.createGroup(OWN_GROUP, 'Work handed between your own agents')
   }
 
   async file_share ({ group, path: source, note = '' }, session) {
@@ -457,6 +558,7 @@ export class Service {
   downloads (g) { return path.join(this.node.store.dir, 'downloads', short(g.id)) }
 
   service_stop () {
+    this.stopping = true
     setTimeout(this.onStop, 200) // lets the answer go out first
     return { stopped: true }
   }

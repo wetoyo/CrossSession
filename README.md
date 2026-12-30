@@ -45,6 +45,16 @@ name and access. Each has its own name (`claude`, `codex`, `agy`, `claude-2`) an
 - Tasks can be given to one agent, and two agents can't claim the same task.
 - They can also work together without anyone else: create a group and invite nobody.
 
+## Usage and handing off
+
+The window shows how much usage your agents have left. Codex and Antigravity are asked through their own commands. Claude Code only
+tells its status line, so `connect` adds one unless you already have your own.
+
+- With 10% or less left, an agent is told to hand off and can't claim new tasks. The one with the most usage left takes over.
+- If it runs out or closes before that, the tasks it claimed are passed on automatically.
+- Work only goes to your own agents. Work that isn't a task in a group goes to a private group called "My agents".
+- An agent that isn't checking its inbox won't notice a handoff until you or it looks.
+
 ## Security
 
 - Connections are encrypted end to end with the Noise protocol, tied to each person's Ed25519 key.

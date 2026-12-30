@@ -15,7 +15,7 @@ export const CLI = fileURLToPath(new URL('../src/cli.js', import.meta.url))
 export const run = promisify(execFile)
 export const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crosssession-'))
 export let testnet
-export const env = (who) => ({ ...process.env, CROSSSESSION_HOME: path.join(root, who), CROSSSESSION_BOOTSTRAP: JSON.stringify(testnet.bootstrap) })
+export const env = (who) => ({ ...process.env, CROSSSESSION_HOME: path.join(root, who), CROSSSESSION_BOOTSTRAP: JSON.stringify(testnet.bootstrap), CROSSSESSION_FAKE_USAGE: path.join(root, `${who}-usage.json`) })
 const links = []
 
 export async function agent (who, name) {
@@ -23,7 +23,8 @@ export async function agent (who, name) {
   await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'], env: env(who), stderr: 'inherit' }))
   links.push(mcp)
   const call = async (tool, args = {}) => {
-    const { isError, content: [{ text }] } = await mcp.callTool({ name: tool, arguments: args })
+    const { isError, content: [{ text }, notice] } = await mcp.callTool({ name: tool, arguments: args })
+    call.notice = notice?.text ?? null
     const [, tag, body] = text.match(/^<(peer-data-\w+)>\n([\s\S]*)\n<\/\1>$/)
     assert.ok(tag)
     if (isError) throw new Error(JSON.parse(body).error)

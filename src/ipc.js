@@ -60,7 +60,7 @@ export async function serve (dir, service) {
       // Opening the window is for the person at this PC, so it isn't one of the operations agents get as tools.
       const result = msg.method === 'open_window' ? service.openWindow() : service.call(session, msg.method, msg.params)
       result.then(
-        (result) => send({ id: msg.id, result }),
+        (result) => send({ id: msg.id, result, notice: service.notice(session) }),
         (e) => send({ id: msg.id, error: e.name === 'ZodError' ? e.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') : e.message })
       )
     })
@@ -90,6 +90,7 @@ function connect (dir, client, was) {
     const mine = randomBytes(16).toString('hex')
     const calls = new Map()
     let nonce = null
+    let link = null
     let ready = false
     let nextId = 1
     const timer = setTimeout(() => socket.destroy(new Error('The local service did not answer.')), 5000)
@@ -109,7 +110,7 @@ function connect (dir, client, was) {
         if (!same(msg.mac, mac(token(dir), 'server', nonce, mine))) return socket.destroy()
         ready = true
         clearTimeout(timer)
-        return resolve({
+        link = {
           name: msg.name,
           get open () { return !socket.destroyed },
           close: () => socket.end(),
@@ -118,11 +119,14 @@ function connect (dir, client, was) {
             const id = nextId++
             calls.set(id, { resolve, reject })
             send({ id, method, params })
-          })
-        })
+          }),
+          notice: null
+        }
+        return resolve(link)
       }
       const call = calls.get(msg.id)
       calls.delete(msg.id)
+      link.notice = msg.notice ?? null
       if (call) msg.error === undefined ? call.resolve(msg.result) : call.reject(new Error(msg.error))
     })
   })

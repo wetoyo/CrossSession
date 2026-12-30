@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -37,6 +39,20 @@ function runAgent (name, args) {
   return spawnSync([name, ...args.map((a) => `"${a}"`)].join(' '), { shell: true, encoding: 'utf8', windowsHide: true })
 }
 
+// Claude Code tells only its status line how much usage is left. An existing one is left alone.
+function claudeStatusLine () {
+  const file = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json')
+  const command = `node "${fileURLToPath(new URL('./claude-status.js', import.meta.url)).replaceAll('\\', '/')}"`
+  const settings = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}
+  if (settings.statusLine && !settings.statusLine.command?.includes('claude-status.js')) {
+    return 'you have your own status line, so its usage is not shown. To change that, have it pass its input to:\n  ' + command
+  }
+  settings.statusLine = { type: 'command', command }
+  if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.before-crosssession`)
+  fs.writeFileSync(file, JSON.stringify(settings, null, 2) + '\n')
+  return 'usage now shows in its status line'
+}
+
 function connectAgents (only) {
   if (/["%]/.test(CLI)) throw new Error('Move CrossSession to a folder without " or % in its name.')
   for (const name of only) if (!Object.hasOwn(AGENTS, name)) throw new Error(`Unknown agent ${name}. Choose from ${Object.keys(AGENTS).join(', ')}.`)
@@ -47,6 +63,7 @@ function connectAgents (only) {
     const { status, stderr } = runAgent(name, [...add, 'node', CLI, 'mcp', '--as', name])
     console.log(`${title}: ${status === 0 ? 'connected' : `failed. ${stderr?.trim()}`}`)
     if (status !== 0) process.exitCode = 1
+    else if (name === 'claude') console.log(`${title}: ${claudeStatusLine()}`)
   }
   console.log('Restart any agent that is already open.')
 }

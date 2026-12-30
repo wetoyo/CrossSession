@@ -92,6 +92,8 @@ export class Ui {
     if (url.pathname.startsWith('/api/')) return this.service.call(session, url.pathname.slice(5), await body(req))
     if (url.pathname === '/wait') {
       const { version } = await body(req)
+      if (Date.now() - this.service.watched > 60_000) { this.service.watched = Date.now(); this.service.usageData.check() }
+      this.service.watched = Date.now()
       if (version === this.version) await this._change(res)
       return { version: this.version }
     }

@@ -428,6 +428,16 @@ function files () {
   ]
 }
 
+function usage (agents) {
+  return el('section', { className: 'usage', 'aria-label': 'Usage left' }, el('h3', {}, 'Usage left'),
+    agents.map((a) => el('div', {}, el('b', { className: a.low ? 'error' : '' }, a.low ? `${a.agent}, low` : a.agent),
+      a.limits.map((l) => {
+        const resets = new Date(l.resets)
+        const text = `Resets ${resets.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
+        return el('label', { className: 'small', title: text }, el('span', {}, l.limit), el('meter', { min: 0, max: 100, low: 11, high: 30, optimum: 100, value: l.percent_left }), el('span', {}, `${l.percent_left}%`))
+      }))))
+}
+
 function render () {
   if (state.ended) return
   const { status } = state
@@ -471,6 +481,7 @@ function render () {
           el('span', {}, g.name), g.id !== group.id && fresh > 0 && el('span', { className: 'new', 'aria-label': `${fresh} new` }, String(fresh)))
       }),
       el('button', { className: 'plain', onclick: newGroup }, 'New group'), el('button', { className: 'plain', onclick: joinGroup }, 'Join a group'),
+      status.usage.length > 0 && usage(status.usage),
       el('div', { className: 'foot' },
         el('button', { className: 'me', onclick: rename, title: 'Change your name' }, flag(status.id), el('div', {}, el('b', {}, status.name), el('span', { className: 'small soft' }, 'Change name'))),
         el('button', { className: 'plain danger', onclick: stop }, 'Stop'))),
