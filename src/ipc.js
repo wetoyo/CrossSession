@@ -7,6 +7,10 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dataDir, writePrivate } from './store.js'
 
+// Read once, so a service that keeps running through an update still reports the version it really is.
+const VERSION = process.env.CROSSSESSION_FAKE_VERSION || JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
+const older = (a, b) => (a ?? '0').localeCompare(b, 'en', { numeric: true }) < 0
+
 const MAX_LINE = 4 * 1024 * 1024
 
 export function endpoint (dir) {
@@ -55,7 +59,7 @@ export async function serve (dir, service) {
       if (!session) {
         if (!same(msg.mac, mac(key, 'client', nonce, msg.nonce))) return socket.destroy()
         session = service.session(msg.client, { was: msg.was, folder: msg.folder, run: msg.run })
-        return send({ mac: mac(key, 'server', nonce, msg.nonce), name: session.agent })
+        return send({ mac: mac(key, 'server', nonce, msg.nonce), name: session.agent, version: VERSION })
       }
       // Opening the window is for the person at this PC, so it isn't one of the operations agents get as tools.
       const result = msg.method === 'open_window' ? service.openWindow() : service.call(session, msg.method, msg.params)
@@ -112,6 +116,7 @@ function connect (dir, client, was) {
         clearTimeout(timer)
         link = {
           name: msg.name,
+          version: msg.version,
           get open () { return !socket.destroyed },
           close: () => socket.end(),
           call: (method, params) => new Promise((resolve, reject) => {
@@ -148,7 +153,14 @@ function startService (dir) {
 }
 
 export async function client (name, { start = true, dir = dataDir(), was } = {}) {
-  try { return await connect(dir, name, was) } catch (e) {
+  try {
+    const link = await connect(dir, name, was)
+    if (!start || !older(link.version, VERSION)) return link
+    // Left running from before an update: replace it, or old and new parts would be mixed.
+    await link.call('service_stop').catch(() => {})
+    link.close()
+    for (let i = 0; i < 50 && await alive(endpoint(dir)); i++) await new Promise((resolve) => setTimeout(resolve, 200))
+  } catch (e) {
     if (!start || !['ENOENT', 'ECONNREFUSED'].includes(e.code)) throw e
   }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })

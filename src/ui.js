@@ -12,7 +12,9 @@ import { z } from 'zod'
 import { MAX_FILE } from './log.js'
 
 const WEB = fileURLToPath(new URL('./web/', import.meta.url))
-const PAGES = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] }
+// Loaded once at the start, so the page always matches the service that answers it.
+const PAGES = { '/': page('index.html', 'text/html'), '/app.js': page('app.js', 'text/javascript'), '/style.css': page('style.css', 'text/css') }
+function page (file, type) { return { type, body: fs.readFileSync(path.join(WEB, file)) } }
 const LINK_LIFE = 60_000
 const MAX_BODY = 256 * 1024
 const HEADERS = {
@@ -71,7 +73,7 @@ export class Ui {
       if (req.method === 'GET') {
         const page = Object.hasOwn(PAGES, url.pathname) && PAGES[url.pathname]
         if (!page) throw new HttpError(404, 'Not found.')
-        return reply(200, page[1], await fs.promises.readFile(path.join(WEB, page[0])))
+        return reply(200, page.type, page.body)
       }
       if (req.method !== 'POST' || req.headers.origin !== this.origin) throw new HttpError(403, 'Not allowed.')
       reply(200, 'application/json', JSON.stringify(await this._post(req, res, url)))

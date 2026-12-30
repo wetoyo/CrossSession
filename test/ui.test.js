@@ -63,6 +63,17 @@ test('the first command starts the service and still finishes for whoever reads 
   assert.equal(JSON.parse(stdout).name, 'someone')
 })
 
+test('an older service left running is replaced after an update', { timeout: 30_000 }, async () => {
+  const start = (version) => run(process.execPath, [CLI, 'start'], { env: { ...env('upd'), CROSSSESSION_FAKE_VERSION: version } })
+  const url = async (version) => new URL((await run(process.execPath, [CLI, 'open', '--print'], { env: { ...env('upd'), CROSSSESSION_FAKE_VERSION: version } })).stdout.trim()).origin
+  await start('0.4.0')
+  const old = await url('0.4.0')
+  const fresh = await url('0.10.0')
+  assert.notEqual(fresh, old)
+  assert.equal(await url('0.10.0'), fresh)
+  assert.equal(await url('0.4.0'), fresh) // an older copy doesn't push out a newer one
+})
+
 test('an agent can stop the service but not open the window, and the next use starts it again', async () => {
   const ann = await agent('ann', 'claude-code')
   const { tools } = await ann.mcp.listTools()
