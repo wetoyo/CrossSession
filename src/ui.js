@@ -28,7 +28,7 @@ const HEADERS = {
 }
 
 const PROJECT = z.strictObject({
-  group: z.string().max(120), folder: z.string().max(1000), scratch: z.string().max(1000), write: z.boolean(), start: z.boolean(), agents: z.enum(['all', 'claude', 'codex', 'agy']),
+  group: z.string().max(120), folder: z.string().max(1000), scratch: z.string().max(1000), access: z.enum(['read', 'folders', 'full']), start: z.boolean(), agents: z.enum(['all', 'claude', 'codex', 'agy']),
   floor: z.number().int().min(10).max(90), perDay: z.number().int().min(1).max(500)
 })
 

@@ -257,9 +257,9 @@ export class Service {
         const last = items.at(-1)
         const from = last.a === this.node.id ? cleanLine(last.d.agent, 60) : cleanLine(g.log.gov.names.get(last.a), 40)
         const task = last.k !== 'msg' && g.log.view.tasks.get(last.k === 'task' ? last.id : last.d.task)
-        const roots = { ...(config.folder && { work: { dir: config.folder, write: config.write } }), scratch: { dir: this.scratch(g), write: true } }
+        const roots = { ...(config.folder && { work: { dir: config.folder, write: config.access !== 'read' } }), scratch: { dir: this.scratch(g), write: true } }
         this.worker.startBoxed({
-          kind, asked, group: g.id, items, title: task ? cleanLine(task.title, 150) : `Answering ${from || 'someone'}`,
+          kind, asked, group: g.id, items, full: config.access === 'full', title: task ? cleanLine(task.title, 150) : `Answering ${from || 'someone'}`,
           box: new Box(roots, path.join(this.node.store.dir, 'before', short(g.id), new Date().toISOString().replace(/[:.]/g, '-')))
         })
       }
@@ -405,7 +405,7 @@ export class Service {
     const goal = this.goal(g)
     return {
       ...(goal && { goal: cleanLine(goal.title.slice(GOAL.length), 200) }), work_folder: config?.folder ?? null, scratch_folder: this.worker ? this.scratch(g) : null,
-      ...(config?.proposed && { proposed: config.proposed }), agents_start_by_themselves: !!config?.start, ...(config?.start && !config.write && { work_folder_is: 'read only for agents that start by themselves' })
+      ...(config?.proposed && { proposed: config.proposed }), agents_start_by_themselves: !!config?.start, ...(config?.start && { they_can: { read: 'read the work folder and change the scratch folder', full: 'work like a normal session, with commands and web' }[config.access] ?? 'read and change files in the two folders, without commands' })
     }
   }
 
@@ -804,11 +804,12 @@ export class Service {
     const g = this.node.groups.get(run.group)
     const items = [...run.items, ...[...session.pending.values()].map((p) => p.op).filter((op) => !run.items.includes(op))]
     session.pending.clear()
+    const at = (root) => run.full ? ` (${root.dir})` : ''
     for (const op of items) { session.got.add(op.id); this.handled.add(op.id) }
     const { goal } = this.projectInfo(g)
     return {
       you_are: `${session.agent}, working for ${cleanLine(g.log.gov.names.get(this.node.id), 40)}`, project: this.groupName(g), ...(goal && { goal }),
-      folders: { work: run.box.roots.work ? (run.box.roots.work.write ? 'read and change' : 'read only') : 'none yet', scratch: 'read and change' },
+      folders: { work: run.box.roots.work ? (run.box.roots.work.write ? 'read and change' : 'read only') + at(run.box.roots.work) : 'none yet', scratch: 'read and change' + at(run.box.roots.scratch) },
       people: this.members({ group: g.id }).members, open_tasks: this.tasks({ group: g.id, all: false }).tasks.slice(-30),
       recent_messages: this.history({ group: g.id, limit: 25 }).messages.map((m) => ({ ...m, text: cleanText(m.text, 1500) })),
       for_you: items.map((op) => this.event(g, op, session))

@@ -33,12 +33,24 @@ How an agent is reached:
 | open, Claude Code | The message wakes it. If it doesn't pick it up, a second one starts. |
 | open, others | It sees the message at its next CrossSession call. If it doesn't soon, a second one starts. |
 
-Agents that start by themselves are held to this, whoever asked:
+In **Project** you choose what agents that start by themselves can do:
+
+| Setting | They can |
+|---|---|
+| Read the work folder | read there, and write only in scratch |
+| Change files in both folders (default) | read and change files in both, nothing else on the PC, no commands |
+| Work like a normal session | also run commands and tests and use the web, without asking you |
+
+**With the last one, anyone in the group could get at anything on your PC.** Codex is still kept from changing files
+outside the two folders and the temp folder; the others aren't.
+Pick it only with people you trust. With the other two:
 
 - Their own file, web and command tools are off, except that Antigravity can still search the web. They get CrossSession's, which reach only the two folders.
 - They can't run commands or tests, open files that usually hold keys, or change files that set up your tools, such as `.git` or `CLAUDE.md`.
-- You set how many may start a day, and how much usage is kept for you. The old version of a changed file is kept in `~/.crosssession/before`.
-- Anyone who can post in the group can get at what is in the two folders. Check changes before you run them.
+- The old version of a changed file is kept in `~/.crosssession/before`.
+
+With all three, you set how many may start a day and how much usage is kept for you. Agents can't change these settings.
+Anyone who can post in the group can get at what is in the two folders. Check changes before you run them.
 
 An agent you opened yourself keeps its normal permissions.
 

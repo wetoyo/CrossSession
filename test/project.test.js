@@ -21,6 +21,18 @@ test('an agent started for a project has none of its own tools, and no peer text
   for (const tool of ['group_invite', 'member_remove', 'set_access', 'service_stop', 'project', 'handoff', 'group_join']) assert.ok(!BOXED.includes(tool), tool)
 })
 
+test('with full access it works like a normal session, but no permission check is switched off as a whole', () => {
+  const box = { file: 'C:/x/run.json', tools: BOXED, full: true, work: 'C:/w', scratch: 'C:/s & t' }
+  for (const kind of ['claude', 'codex', 'agy']) {
+    const line = JSON.stringify(command(kind, 'x', box))
+    assert.ok(!/bypass|dangerous|full-access|skip-permissions/.test(line), line)
+    assert.ok(line.includes('C:/s & t'))
+  }
+  assert.match(JSON.stringify(command('claude', 'x', box)), /Bash,PowerShell/)
+  assert.match(JSON.stringify(command('codex', 'x', box)), /workspace-write/)
+  assert.ok(boxedConfig('agy', BOXED, {}, [], true).permissions.allow.includes('command(*)'))
+})
+
 async function windowOf (who) {
   const url = new URL((await run(process.execPath, [CLI, 'open', '--print'], { env: env(who) })).stdout.trim())
   let token
@@ -54,7 +66,7 @@ test('two people connect, tell their agents, and the agents reach each other', a
   await bob('set_name', { name: 'Bob' })
   await bob('group_join', { code: (await annCli('group-invite', '--group', 'Work')).code })
   const annWindow = await windowOf('ann')
-  const allow = (more = {}) => annWindow('/project', { group: 'Work', folder: work, scratch: '', start: true, write: true, agents: 'all', floor: 50, perDay: 50, ...more })
+  const allow = (more = {}) => annWindow('/project', { group: 'Work', folder: work, scratch: '', start: true, access: 'folders', agents: 'all', floor: 50, perDay: 50, ...more })
   const annsAgents = async () => (await bob('members')).members.find((m) => !m.you).agents
   const ask = (to, text, wait = 20) => bob('ask', { to, text, wait_seconds: wait })
 
@@ -121,7 +133,7 @@ test('two people connect, tell their agents, and the agents reach each other', a
   })
 
   await t.test('read only, one agent only, my usage and the daily limit all hold', async () => {
-    await allow({ write: false })
+    await allow({ access: 'read' })
     fs.rmSync(path.join(work, 'part.txt'))
     const task = await bob('task_add', { title: 'Again', assign_to: 'Ann/codex' })
     await until(async () => (await bob('tasks', { all: true })).tasks.find((x) => x.id === task.id).status === 'done', 'done')
@@ -140,6 +152,18 @@ test('two people connect, tell their agents, and the agents reach each other', a
     assert.equal(runs().length, count + 1)
     await allow()
     await until(() => runs().length === count + 2, 'started after the limit is raised')
+  })
+
+  await t.test('full access starts it in the work folder, and only the window can give it', async () => {
+    await allow({ access: 'full' })
+    await ask('Ann/claude', 'where are you?')
+    assert.equal(fs.realpathSync(runs().at(-1).cwd), fs.realpathSync(work))
+    assert.match(runs().at(-1).prompt, /allows you to use commands/)
+    assert.match((await annCli('status')).groups.find((g) => g.name === 'Work').they_can, /normal session/)
+    await allow()
+    await ask('Ann/claude', 'and now?')
+    assert.ok(!runs().at(-1).cwd.startsWith(fs.realpathSync(work)))
+    await assert.rejects(annCli('project', '--group', 'Work', '--access', 'full'), /Unknown option/)
   })
 
   await t.test('a session I have open gets what is for it, even when idle', async () => {

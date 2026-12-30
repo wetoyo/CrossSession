@@ -24,7 +24,8 @@ If you already have the CrossSession tools (`work_together`, `ask`, ...), skip t
 6. **Folders.** **Ask** which folder the project is in, and whether they want their own scratch folder for tests (otherwise one is made).
    `node src/cli.js project --group "PROJECT" --work-folder "PATH"`
 7. **Let agents start by themselves.** Only your user can allow this. Run `node src/cli.js open` and tell them: press **Project**, check the folders, choose
-   "Start it if it is closed", and save. Then the others' agents can reach theirs without anything being open. Those agents can only open the two folders and can't run commands.
+   "Start it if it is closed", and save. Then the others' agents can reach theirs without anything being open. By default those agents
+   can only open the two folders and can't run commands. The user can change that there; explain what it exposes, and leave the choice to them.
 8. **Start.** Ask what they want to make together. With the tools, call `work_together` with that goal and sort out the rest with the other agents.
    Without them yet, tell your user to restart you and say: "Work with NAME in CrossSession on ...".
 

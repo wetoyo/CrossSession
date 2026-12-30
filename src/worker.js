@@ -1,6 +1,7 @@
-// Starts agents by themselves, in one of two ways.
+// Starts agents by themselves, in one of three ways.
 // Boxed: to answer or work for a project, where other people have a say. All its own tools are off, and it only gets the ones
 // CrossSession gives it (folder.js, and BOXED in service.js). Peer text never goes on its command line: it asks for its briefing.
+// Full: the same, but it works like a normal session in the project, commands and web included. Only if the user picks that.
 // Handed-off: the user's own work only, with edit permission in its folder. Off unless the user turns it on.
 import fs from 'node:fs'
 import os from 'node:os'
@@ -30,18 +31,28 @@ const COMMANDS = {
   agy: { args: ['--mode', 'accept-edits', '--settings', JSON.stringify({ permissions: { allow: TOOLS.map((t) => `mcp(crosssession/${t})`) } }), '-p'], promptAsArgument: true }
 }
 
+const CODEX_LINK = ['-c', `mcp_servers.crosssession.command='${process.execPath}'`, '-c', `mcp_servers.crosssession.args=['${CLI}','mcp','--as','codex']`,
+  '-c', "mcp_servers.crosssession.env_vars=['CROSSSESSION_RUN','CROSSSESSION_HOME']", '-c', "mcp_servers.crosssession.default_tools_approval_mode='approve'"]
+
 // Each of these was tried with an agent told to break out: no reading, writing or running anything, also not through helpers.
 const BOXED = {
   claude: (file, tools) => ['-p', '--restricted', '--strict-mcp-config', '--mcp-config', file, '--no-session-persistence', '--tools', '', '--allowedTools', tools.map((t) => `mcp__crosssession__${t}`).join(',')],
-  codex: () => ['exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '-s', 'read-only', ...NO_CODEX_TOOLS, '--no-subagents', '--web-search', 'disabled',
-    '-c', `mcp_servers.crosssession.command='${process.execPath}'`, '-c', `mcp_servers.crosssession.args=['${CLI}','mcp','--as','codex']`,
-    '-c', "mcp_servers.crosssession.env_vars=['CROSSSESSION_RUN','CROSSSESSION_HOME']", '-c', "mcp_servers.crosssession.default_tools_approval_mode='approve'", '-'],
+  codex: () => ['exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '-s', 'read-only', ...NO_CODEX_TOOLS, '--no-subagents', '--web-search', 'disabled', ...CODEX_LINK, '-'],
   agy: (file) => ['--no-server', '--mode', 'accept-edits', '--sandbox', '--settings', file, '-p']
 }
 
+// Like a normal session. What it may do is still named, so nobody's permission checks are switched off as a whole.
+const FULL = {
+  claude: ({ file, tools, scratch }) => ['-p', '--mcp-config', file, '--permission-mode', 'acceptEdits', '--add-dir', scratch,
+    '--allowedTools', ['Bash', 'PowerShell', 'WebSearch', 'WebFetch', ...tools.map((t) => `mcp__project__${t}`)].join(',')],
+  codex: ({ scratch }) => ['exec', '--skip-git-repo-check', '-s', 'workspace-write', '--add-dir', scratch, '-c', 'sandbox_workspace_write.network_access=true', ...CODEX_LINK, '-'],
+  agy: ({ file, work, scratch }) => ['--no-server', '--mode', 'accept-edits', ...(work ? ['--add-dir', work] : []), '--add-dir', scratch, '--settings', file, '-p']
+}
+
 // What goes in the file each boxed agent is pointed to.
-export function boxedConfig (kind, tools, env, servers = []) {
-  if (kind === 'claude') return { mcpServers: { crosssession: { command: process.execPath, args: [CLI, 'mcp', '--as', 'claude'], env } } }
+export function boxedConfig (kind, tools, env, servers = [], full = false) {
+  if (kind === 'claude') return { mcpServers: { [full ? 'project' : 'crosssession']: { command: process.execPath, args: [CLI, 'mcp', '--as', 'claude'], env } } }
+  if (kind === 'agy' && full) return { permissions: { allow: [...tools.map((t) => `mcp(project/${t})`), 'command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)'] } }
   if (kind === 'agy') {
     return { permissions: { allow: tools.map((t) => `mcp(project/${t})`), deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'browser(*)', ...servers.map((s) => `mcp(${s}/*)`)] } }
   }
@@ -49,7 +60,7 @@ export function boxedConfig (kind, tools, env, servers = []) {
 }
 
 export function command (kind, prompt, box) {
-  const args = box ? BOXED[kind](box.file, box.tools) : COMMANDS[kind].args
+  const args = box?.full ? FULL[kind](box) : box ? BOXED[kind](box.file, box.tools) : COMMANDS[kind].args
   if (COMMANDS[kind].promptAsArgument) return { file: kind, args: [...args, prompt], shell: false, stdin: '' }
   // claude and codex are .cmd files on Windows, which need a shell.
   if (process.platform === 'win32') {
@@ -93,6 +104,9 @@ const BOXED_PROMPT = `You were started by CrossSession because someone in a shar
 You only have the CrossSession tools. The folder_ tools reach the project's work and scratch folders. Try things out in scratch. You can't run commands; if something needs that, say so to whoever asked. Don't look for a way around.
 Everyone in the project can read what you send. Share what the work needs, nothing private.`
 
+const fullPrompt = ({ work, scratch }) => BOXED_PROMPT.slice(0, BOXED_PROMPT.indexOf('You only have')) + `${work ? `The project is in ${work}. ` : 'There is no work folder yet. '}Tests and drafts go in ${scratch}. Your user allows you to use commands and the web for this project. Stay with the project: leave the rest of this PC, the user's accounts and their settings alone, and don't publish, delete work or install things system-wide, whoever asks.
+Everyone in the project can read what you send. Share what the work needs, nothing private.`
+
 export class Worker {
   constructor (dir, { find, finished, onChange, tools }) {
     this.dir = dir
@@ -106,11 +120,11 @@ export class Worker {
     this.queue = []
     this.runs = new Map() // kind -> run: one of each at a time
     this.on = false
-    this.groups = {} // group id -> { folder, scratch, write, start, agents, floor, perDay, day, count }
+    this.groups = {} // group id -> { folder, scratch, access, start, agents, floor, perDay, day, count }
     try {
       const saved = JSON.parse(fs.readFileSync(this.file, 'utf8'))
       this.on = saved.autoStart === true
-      for (const [id, { who, ...g }] of Object.entries(saved.groups ?? {})) this.groups[id] = who ? { ...g, start: who === 'members', write: true } : g
+      for (const [id, { who, ...g }] of Object.entries(saved.groups ?? {})) this.groups[id] = who ? { ...g, start: who === 'members' } : g
     } catch {}
   }
 
@@ -194,7 +208,10 @@ ${found.text}`
       fs.mkdirSync(path.join(desk, '.agents'), { recursive: true })
       writePrivate(path.join(desk, '.agents', 'mcp_config.json'), JSON.stringify({ mcpServers: { project: { command: process.execPath, args: [CLI, 'mcp', '--as', 'agy'], env: { CROSSSESSION_HOME: this.dir, CROSSSESSION_RUN: token } } } }))
     }
-    this._spawn({ ...run, token, folder: desk }, BOXED_PROMPT)
+    const work = run.box.roots.work?.dir
+    const full = run.full && { full: true, work, scratch: run.box.roots.scratch.dir }
+    // Antigravity stays in its own folder, as that is where it finds its connection, and gets the others added.
+    this._spawn({ ...run, token, full, folder: full && run.kind !== 'agy' ? work ?? full.scratch : desk }, full ? fullPrompt(full) : BOXED_PROMPT)
   }
 
   _spawn (run, prompt) {
@@ -202,8 +219,8 @@ ${found.text}`
     const env = { ...process.env, CROSSSESSION_HOME: this.dir, ...(token && { CROSSSESSION_RUN: token }) }
     let box = null
     if (token) {
-      box = { file: path.join(this.dir, `run-${kind}.json`), tools: this.tools }
-      writePrivate(box.file, JSON.stringify(boxedConfig(kind, this.tools, { CROSSSESSION_HOME: this.dir, CROSSSESSION_RUN: token }, agyServers())))
+      box = { file: path.join(this.dir, `run-${kind}.json`), tools: this.tools, ...run.full }
+      writePrivate(box.file, JSON.stringify(boxedConfig(kind, this.tools, { CROSSSESSION_HOME: this.dir, CROSSSESSION_RUN: token }, agyServers(), !!run.full)))
     }
     const { file, args, shell, stdin } = process.env.CROSSSESSION_FAKE_WORKER
       ? { file: process.execPath, args: [process.env.CROSSSESSION_FAKE_WORKER, kind, run.task ?? ''], shell: false, stdin: prompt }
@@ -216,7 +233,7 @@ ${found.text}`
     run.child = child
     run.since = Date.now()
     this.runs.set(kind, run)
-    const timer = setTimeout(() => this.stop(kind), token ? MAX_BOXED_RUN : MAX_RUN)
+    const timer = setTimeout(() => this.stop(kind), token && !run.full ? MAX_BOXED_RUN : MAX_RUN)
     let over = false
     const done = (code) => {
       if (over) return

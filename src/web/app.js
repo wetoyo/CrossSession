@@ -147,11 +147,14 @@ async function follow () {
 function ask ({ title, text, fields = [], action, danger, run }) {
   const error = el('p', { className: 'error', role: 'alert', hidden: true })
   const submit = el('button', { className: danger ? 'danger' : 'main' }, action)
-  const inputs = fields.map(({ label, name, options, big, value = '', ...rest }) => {
+  const inputs = fields.map(({ label, name, options, big, help, value = '', ...rest }) => {
     const input = options
       ? el('select', { name }, options.map(([v, t]) => el('option', { value: v, selected: v === value }, t)))
       : el(big ? 'textarea' : 'input', { name, value, autocomplete: 'off', ...rest })
-    return el('label', {}, label, input)
+    if (!help) return el('label', {}, label, input)
+    const note = el('span', { className: 'small soft' }, help(input.value))
+    input.addEventListener('change', () => { note.textContent = help(input.value) })
+    return el('label', {}, label, input, note)
   })
   const form = el('form', {
     onsubmit: async (e) => {
@@ -253,24 +256,30 @@ const newTask = () => ask({
   run: async (d) => { await api('task_add', { group: state.group, title: d.title, detail: d.detail, ...(d.to && { assign_to: d.to }) }) }
 })
 
+const ACCESS = {
+  read: ['Read the work folder', 'They can only write in the scratch folder. No commands.'],
+  folders: ['Change files in both folders', 'They can\'t open anything else on this PC. No commands, so no tests.'],
+  full: ['Work like a normal session', 'Commands, tests and the web, without asking you. Anyone in this group could then get at anything on this PC, so only pick this with people you trust.']
+}
+
 async function project () {
   const now = await attempt(() => post('/project-now', { group: state.group }))
   if (!now) return
   const next = now.proposed ?? {}
   ask({
     title: 'Project', action: 'Save',
-    text: 'All agents here are told these folders. Agents that start by themselves can only open these two, and can\'t run commands. Everyone here can get at what is in them, so keep private things out.',
+    text: 'All agents here are told these folders. Everyone in the group can get at what is in them.',
     fields: [
       { label: 'Work folder', name: 'folder', value: next.folder ?? now.folder ?? '', placeholder: 'D:\\Projects\\site', maxLength: 1000, spellcheck: false },
       { label: 'Scratch folder, for tests and drafts', name: 'scratch', value: next.scratch ?? now.scratch ?? '', placeholder: 'Leave empty to use one made for you', maxLength: 1000, spellcheck: false },
       { label: 'When someone here asks one of your agents', name: 'start', value: now.start === false || now.start === undefined ? (now.folder || now.scratch ? 'no' : 'yes') : 'yes', options: [['yes', 'Start it if it is closed'], ['no', 'Only if I have it open']] },
-      { label: 'In the work folder, they can', name: 'write', value: now.write === false ? 'no' : 'yes', options: [['yes', 'Read and change files'], ['no', 'Only read']] },
+      { label: 'Agents that start by themselves can', name: 'access', value: now.access ?? 'folders', options: Object.entries(ACCESS).map(([k, [t]]) => [k, t]), help: (v) => ACCESS[v][1] },
       { label: 'Agents that may start', name: 'agents', value: now.agents ?? 'all', options: [['all', now.installed.length ? `All (${now.installed.join(', ')})` : 'None found on this PC'], ...now.installed.map((a) => [a, `Only ${a}`])] },
       { label: 'At most', name: 'perDay', value: String(now.perDay ?? 50), options: [...new Set([10, 25, 50, 100, 200, now.perDay ?? 50])].sort((a, b) => a - b).map((n) => [String(n), `${n} starts a day`]) },
       { label: 'Keep for me', name: 'floor', value: String(now.floor ?? 50), options: [['10', '10% of my usage'], ['25', '25% of my usage'], ['50', '50% of my usage'], ['75', '75% of my usage']] }
     ],
     run: async (d) => {
-      await post('/project', { group: state.group, folder: d.folder.trim(), scratch: d.scratch.trim(), start: d.start === 'yes', write: d.write === 'yes', agents: d.agents, perDay: Number(d.perDay), floor: Number(d.floor) })
+      await post('/project', { group: state.group, folder: d.folder.trim(), scratch: d.scratch.trim(), start: d.start === 'yes', access: d.access, agents: d.agents, perDay: Number(d.perDay), floor: Number(d.floor) })
       return 'Project saved'
     }
   })
