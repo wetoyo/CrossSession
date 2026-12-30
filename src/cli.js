@@ -13,7 +13,8 @@ const flag = (name) => '--' + name.replaceAll('_', '-')
 
 function help () {
   console.log('crosssession COMMAND [--option value]\n')
-  for (const [name, { about, input }] of Object.entries(METHODS)) {
+  for (const [name, { about, input, boxed }] of Object.entries(METHODS)) {
+    if (boxed) continue
     console.log(`  ${name.replaceAll('_', '-')} ${Object.entries(input).map(([k, s]) => s.safeParse(undefined).success ? `[${flag(k)}]` : flag(k)).join(' ')}\n      ${about}`)
   }
   console.log('\n  open     Open the window in your browser\n  connect [claude] [codex] [agy]\n           Connect the agents on this PC, all of them if you name none\n  setup    Show how to connect them by hand\n  mcp      Run as an MCP server\n  start    Start the background service\n  stop     Stop it')
@@ -53,6 +54,35 @@ function claudeStatusLine () {
   return 'usage now shows in its status line'
 }
 
+// Lets a message reach a Claude Code session that is open but idle: a waiting hook wakes it. Existing hooks stay.
+function claudeHooks () {
+  const file = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json')
+  const settings = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}
+  settings.hooks ??= {}
+  for (const event of ['SessionStart', 'UserPromptSubmit', 'Stop']) {
+    const others = (settings.hooks[event] ?? []).filter((h) => !h.hooks?.some((x) => x.args?.[1] === 'listen' && /[\\/]src[\\/]cli\.js$/.test(x.args[0])))
+    settings.hooks[event] = [...others, { hooks: [{ type: 'command', command: 'node', args: [CLI.replaceAll('\\', '/'), 'listen'], timeout: 604800, asyncRewake: true }] }]
+  }
+  fs.writeFileSync(file, JSON.stringify(settings, null, 2) + '\n')
+}
+
+// Runs as that hook. Exit code 2 wakes the session with what is written to stderr.
+async function listen () {
+  if (/^sdk/.test(process.env.CLAUDE_CODE_ENTRYPOINT ?? '')) process.exit(0) // a scripted run would never end
+  let input = ''
+  for await (const chunk of process.stdin) input += chunk
+  if (JSON.parse(input || '{}').agent_id) process.exit(0) // a helper inside a session
+  const pid = Number(process.env.CLAUDE_PID) || process.ppid
+  setInterval(() => { try { process.kill(pid, 0) } catch { process.exit(0) } }, 5000) // the session was closed
+  for (;;) {
+    try {
+      const text = await (await client('hook', { start: false })).call('listen')
+      if (text) return process.stderr.write(text, () => process.exit(2))
+      process.exit(0)
+    } catch { await new Promise((resolve) => setTimeout(resolve, 5000)) } // CrossSession isn't running, or restarted
+  }
+}
+
 function connectAgents (only) {
   if (/["%]/.test(CLI)) throw new Error('Move CrossSession to a folder without " or % in its name.')
   for (const name of only) if (!Object.hasOwn(AGENTS, name)) throw new Error(`Unknown agent ${name}. Choose from ${Object.keys(AGENTS).join(', ')}.`)
@@ -63,7 +93,7 @@ function connectAgents (only) {
     const { status, stderr } = runAgent(name, [...add, 'node', CLI, 'mcp', '--as', name])
     console.log(`${title}: ${status === 0 ? 'connected' : `failed. ${stderr?.trim()}`}`)
     if (status !== 0) process.exitCode = 1
-    else if (name === 'claude') console.log(`${title}: ${claudeStatusLine()}`)
+    else if (name === 'claude') { console.log(`${title}: ${claudeStatusLine()}`); claudeHooks(); console.log(`${title}: messages can reach it while it is open`) }
   }
   console.log('Restart any agent that is already open.')
 }
@@ -88,7 +118,7 @@ function parse (input, args) {
     if (args[i + 1] === undefined) throw new Error(`${args[i]} needs a value`)
     const value = args[i + 1]
     if (LISTS.has(key)) (params[key] ??= []).push(value)
-    else if (key === 'path' || key === 'folder') params[key] = path.resolve(value)
+    else if (key === 'path' || key.endsWith('folder')) params[key] = path.resolve(value)
     else params[key] = input[key].safeParse(value).success ? value : value === 'true' ? true : value === 'false' ? false : Number(value)
   }
   return z.strictObject(input).parse(params)
@@ -99,6 +129,7 @@ async function main () {
   if (['help', '--help', '-h'].includes(command)) return help()
   if (command === 'setup') return setup()
   if (command === 'mcp') return (await import('./mcp.js')).runMcp(args[0] === '--as' ? args[1] : undefined)
+  if (command === 'listen') return listen()
   if (command === 'connect') return connectAgents(args)
   if (command === 'start') { (await client('cli')).close(); return console.log('Running.') }
   if (command === 'open') {
@@ -114,7 +145,7 @@ async function main () {
     return console.log('Stopped.')
   }
   const method = command.replaceAll('-', '_')
-  if (!Object.hasOwn(METHODS, method)) throw new Error(`Unknown command ${command}. Try: crosssession help`)
+  if (!Object.hasOwn(METHODS, method) || METHODS[method].boxed) throw new Error(`Unknown command ${command}. Try: crosssession help`)
   const params = parse(METHODS[method].input, args)
   const link = await client('cli')
   try { console.log(JSON.stringify(await link.call(method, params), null, 2)) } finally { link.close() }

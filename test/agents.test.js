@@ -16,7 +16,8 @@ test('claude, codex and agy work side by side on one PC', async (t) => {
   await t.test('each has its own name', async () => {
     const names = await Promise.all([claude, codex, agy, second].map(async (a) => (await a('status')).this_session))
     assert.deepEqual(names, ['claude', 'codex', 'agy', 'claude-2'])
-    assert.deepEqual((await claude('members')).members[0].agents, ['agy', 'claude', 'claude-2', 'codex'])
+    await Promise.all([codex, agy, second].map((a) => a('tasks')))
+    assert.deepEqual((await claude('members')).members[0].agents.map((a) => a.agent), ['agy', 'claude', 'claude-2', 'codex'])
   })
 
   await t.test('each has its own inbox', async () => {

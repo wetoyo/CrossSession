@@ -36,7 +36,7 @@ textarea { resize: none; }
 .soft { color: var(--soft); }
 .small { font-size: 13px; }
 
-.shell { display: grid; grid-template: "groups head head" auto "groups talk side" minmax(0, 1fr) / 220px minmax(0, 1fr) 340px; height: 100%; }
+.shell { display: grid; grid-template: "groups head head" auto "groups talk side" minmax(0, 1fr) / 220px minmax(0, 1fr) 360px; height: 100%; }
 .groups { grid-area: groups; padding: 18px 12px; display: flex; flex-direction: column; gap: 4px; overflow: auto; }
 .groups > .plain, .foot > .plain { text-align: left; padding: 8px; }
 .groups h1 { font-size: 21px; padding: 0 8px 14px; }
@@ -75,12 +75,28 @@ textarea { resize: none; }
 .msg header b { font-weight: 600; }
 .msg .body { grid-column: 2; }
 .msg p { white-space: pre-wrap; overflow-wrap: anywhere; }
-.msg.foryou .body { margin-top: 4px; background: color-mix(in srgb, var(--yellow) 28%, transparent); padding: 6px 10px; border-radius: 4px; }
 .compose { border-top: 1px solid var(--line); padding: 12px 22px 16px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .compose textarea { min-height: 42px; max-height: 180px; field-sizing: content; }
-.compose label { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; }
-.compose select { padding: 2px 6px; max-width: 260px; }
 .drop { position: absolute; inset: 10px; display: grid; place-items: center; background: var(--blue-fill); color: #fff; font: 600 26px var(--sign); border-radius: 6px; pointer-events: none; }
+
+.board { flex: none; max-height: 58%; overflow: auto; padding: 16px 22px 18px; display: grid; gap: 16px; border-bottom: 1px solid var(--line); }
+.crew { display: grid; gap: 2px; }
+.crew header { display: flex; align-items: center; gap: 10px; padding-bottom: 4px; }
+.crew h3 { font-size: 17px; }
+.crew.away { opacity: .65; }
+.agent { display: grid; grid-template-columns: 78px 74px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); }
+.agent p { overflow-wrap: anywhere; }
+.agent b { font-weight: 600; overflow-wrap: anywhere; }
+.agent .status { text-align: center; }
+.none { border-top: 1px solid var(--line); padding: 8px 0; }
+.setup { display: flex; gap: 14px; align-items: center; background: color-mix(in srgb, var(--yellow) 26%, transparent); border-radius: 5px; padding: 12px 14px; }
+.setup div { flex: 1; }
+.setup h3 { font-size: 17px; }
+.feedhead { font-size: 16px; padding: 12px 22px 0; }
+.howto { display: grid; gap: 10px; }
+.say { font-weight: 600; background: var(--sea); border-radius: 4px; padding: 8px 12px; user-select: all; }
+.chat { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.chat .log, .chat .compose { padding-inline: 16px; }
 
 .side { grid-area: side; border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 .tabs { display: flex; padding: 10px 14px 0; gap: 4px; border-bottom: 1px solid var(--line); }
@@ -96,7 +112,9 @@ textarea { resize: none; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .row .grow { flex: 1; min-width: 0; }
 .status { font: 600 13px var(--sign); border-radius: 3px; padding: 1px 7px; background: var(--sea); }
-.status.doing { background: var(--blue-fill); color: #fff; }
+.status.ready, .status.open:is(.agent *) { background: none; color: var(--soft); box-shadow: inset 0 0 0 1px var(--line); }
+.status.waiting { background: var(--yellow); color: #13213b; }
+.status.working, .status.doing { background: var(--blue-fill); color: #fff; }
 .status.blocked { background: #b81c2c; color: #fff; }
 .status.open { background: var(--yellow); color: #13213b; }
 .person { display: flex; gap: 11px; align-items: flex-start; }
@@ -135,8 +153,11 @@ dialog textarea { min-height: 90px; width: 100%; resize: vertical; }
   .head { padding: 10px 14px; }
   .side { border: 0; background: var(--deck); }
   .tabs .talktab { display: block; }
-  .log, .compose { padding-inline: 14px; }
+  .log, .compose, .board, .feedhead { padding-inline: 14px; }
   .panel { background: var(--sea); }
   .shell.panel-open { grid-template-rows: auto auto minmax(0, 1fr) 0; }
-  .shell.panel-open .talk, .shell:not(.panel-open) .panel { display: none; }
+  .shell.panel-open .talk, .shell:not(.panel-open) .chat { display: none; }
+  .agent { grid-template-columns: auto auto 1fr auto; }
+  .agent p { grid-column: 1 / -1; grid-row: 2; }
+  .setup { flex-wrap: wrap; }
 }

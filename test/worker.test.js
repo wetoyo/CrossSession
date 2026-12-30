@@ -78,8 +78,8 @@ test('idle agents are started only when that is on, and only for your own work',
   await t.test('the user can stop it', async () => {
     const id = await hand('Long', 'HANG')
     await until(async () => (await status(id)).status === 'doing', 'started')
-    assert.equal((await claude('status')).started_agent.agent, 'codex')
-    await post('/stop-agent', {}, token)
+    assert.equal((await claude('status')).started_agents[0].agent, 'codex')
+    await post('/stop-agent', { agent: 'codex' }, token)
     await until(async () => (await status(id)).status === 'open', 'stopped')
   })
 

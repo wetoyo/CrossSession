@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 // Everything that came from another person passes through here before an agent or a disk sees it.
 
 // Control characters, bidi overrides, invisible characters and Unicode "tags" (used to hide instructions in text).
@@ -39,4 +40,11 @@ export function findSecret (text) {
 
 export function isSecretFile (name) {
   return SECRET_FILE.test(name) && !SAFE_ENV.test(name)
+}
+
+// Marks text from other people for an agent. The tag is random each time, so a message can't contain the closing tag and
+// pretend to be outside it.
+export function wrap (result) {
+  const tag = `peer-data-${randomBytes(6).toString('hex')}`
+  return `<${tag}>\n${JSON.stringify(result, null, 1)}\n</${tag}>`
 }

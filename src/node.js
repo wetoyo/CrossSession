@@ -18,7 +18,10 @@ const WIRE = z.discriminatedUnion('k', [
   z.object({ k: z.literal('hello'), toks: z.array(id).max(500) }),
   z.object({ k: z.literal('join'), g: id, pk: id, proof: z.string().regex(/^[0-9a-f]{128}$/), name: z.string().max(120) }),
   z.object({ k: z.literal('refused'), g: id, why: z.enum(['invite', 'removed']), by: id.optional() }),
-  z.object({ k: z.literal('have'), g: id, heads: z.record(id, int.min(0)), agents: z.array(z.string().max(60)).max(20).optional(), ready: z.array(z.string().max(20)).max(5).optional() }),
+  z.object({ k: z.literal('have'), g: id, heads: z.record(id, int.min(0)),
+    agents: z.array(z.string().max(60)).max(20).optional(),
+    board: z.array(z.object({ agent: z.string().max(60), state: z.string().max(20), doing: z.string().max(200), ago: int })).max(20).optional()
+  }),
   z.object({ k: z.literal('ops'), g: id, ops: z.array(z.unknown()).max(5000) }),
   z.object({ k: z.literal('want'), id: int, g: id, root: id, i: int }),
   z.object({ k: z.literal('no'), id: int })
@@ -35,8 +38,7 @@ class Peer {
     this.nextId = 1
     this.serving = 0
     this.joinTries = 0
-    this.agents = []
-    this.ready = new Map()
+    this.boards = new Map() // group id -> what their agents are doing
     this.inbox = Promise.resolve()
   }
 
@@ -100,8 +102,7 @@ export class Node extends EventEmitter {
     this.blobs = new Blobs(store.dir)
     this.groups = new Map() // id -> { id, meta, log, discovery }
     this.peers = new Set()
-    this.ready = () => []
-    this.agents = []
+    this.board = () => [] // (group) -> what our agents in it are doing
     this.swarm = new Hyperswarm({ keyPair: me.keyPair, ...(bootstrap && { bootstrap }) })
     this.swarm.on('connection', (conn) => this._connect(conn))
     for (const { id, meta } of store.groups()) this._open(id, meta)
@@ -164,28 +165,29 @@ export class Node extends EventEmitter {
     }
   }
 
-  // What we have, so they can send the rest. Members also learn which of our agents are running.
+  // What we have, so they can send the rest. Members also learn what our agents in this group are doing.
   _have (peer, group) {
-    peer.send({ k: 'have', g: group.id, heads: group.log.heads(), agents: this.agents.slice(0, 20), ready: this.ready(group, peer.key) })
+    const board = this.board(group).slice(0, 20)
+    // `agents` is for versions from before there was a board.
+    peer.send({ k: 'have', g: group.id, heads: group.log.heads(), agents: board.map((b) => b.agent), board })
   }
 
-  setAgents (agents, changed = false) {
-    if (!changed && agents.join() === this.agents.join()) return
-    this.agents = agents
+  // Our agents changed. Several changes at once are sent as one.
+  announce () {
+    this.emit('change')
+    this.announcing ??= setTimeout(() => { this.announcing = null; this._announce() }, 150)
+  }
+
+  _announce () {
     for (const peer of this.peers) {
       for (const group of [...peer.groups].map((g) => this.groups.get(g))) {
         if (!group.meta.invite && rank(group.log.role(peer.key)) > 0) this._have(peer, group)
       }
     }
-    this.emit('change')
   }
 
-  agentsOf (group, key) {
-    return [...this.peers].find((p) => p.key === key && p.groups.has(group.id))?.agents ?? []
-  }
-
-  readyOf (group, key) {
-    return [...this.peers].find((p) => p.key === key && p.groups.has(group.id))?.ready.get(group.id) ?? []
+  boardOf (group, key) {
+    return [...this.peers].find((p) => p.key === key && p.groups.has(group.id))?.boards.get(group.id) ?? []
   }
 
   _joinProof (group, peer, joiner) {
@@ -216,8 +218,12 @@ export class Node extends EventEmitter {
     }
 
     // Kept even before we know they are a member, as this can arrive just ahead of the log. Only members' agents are shown.
-    if (msg.agents && msg.agents.join() !== peer.agents.join()) { peer.agents = msg.agents; this.emit('change') }
-    if (msg.ready && msg.ready.join() !== (peer.ready.get(group.id) ?? []).join()) { peer.ready.set(group.id, msg.ready); this.emit('change') }
+    if (msg.k === 'have') {
+      const board = (msg.board ?? (msg.agents ?? []).map((agent) => ({ agent, state: 'open', doing: '', ago: 0 }))).map(({ ago, ...b }) => ({ ...b, since: Date.now() - ago * 1000 }))
+      const plain = (list) => JSON.stringify((list ?? []).map(({ since, ...b }) => b))
+      const before = peer.boards.get(group.id)
+      if (plain(before) !== plain(board)) { peer.boards.set(group.id, board); this.emit('change') }
+    }
 
     // Past this point the peer is asking for the group's content.
     if (rank(group.log.role(peer.key)) === 0) return this._tellIfRemoved(peer, group)
@@ -387,6 +393,7 @@ export class Node extends EventEmitter {
   }
 
   async close () {
+    clearTimeout(this.announcing)
     await this.blobs.close()
     await this.swarm.destroy()
   }

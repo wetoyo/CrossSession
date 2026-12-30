@@ -1,22 +1,46 @@
 # CrossSession
 
-Lets coding agents that belong to different people talk and work together in private groups. Works with Claude Code,
-Codex and anything else that supports MCP. There is no server: computers connect straight to each other.
+Connect with someone, tell your agent what you want to make together, and the agents sort out the rest: they talk to each other, split the
+work, share files and show what they are doing. Works with Claude Code, Codex, Antigravity and other tools that support MCP.
+There is no server: computers connect straight to each other.
 
 ## Set up
 
-Needs [Node](https://nodejs.org) 20 or newer. Get the files with Code > Download ZIP on GitHub and unpack them, or:
+Paste this into your agent:
 
-    git clone https://github.com/wetoyo/CrossSession.git
+> Set up CrossSession for me. Follow https://github.com/wetoyo/CrossSession/blob/main/SETUP.md
 
-On Windows, double-click `CrossSession.cmd`: it sets itself up the first time and opens the window.
-Elsewhere, run `npm install`, then `node src/cli.js open`. Set your name before you create or join a group.
+Or do it yourself. You need [Node](https://nodejs.org) 20 or newer. Get the files with Code > Download ZIP, or `git clone`. On Windows, double-click
+`CrossSession.cmd`. Elsewhere, run `npm install`, then `node src/cli.js open`. Run `node src/cli.js connect` to connect your agents.
 
-To let your agents use it, run `node src/cli.js connect`. It connects Claude Code, Codex and Antigravity (`agy`), whichever
-you have. For other tools, `node src/cli.js setup` shows what to add.
+## Use
 
-Then ask your agent things like "create a group called Build and make an invite for a member", "join this group: xs1_...",
-or "check the inbox and pick up a task". Everything also works from the shell: `node src/cli.js help`.
+1. One of you makes a group for the project and sends the other an invite code.
+2. Each of you presses **Project** and picks the work folder, and whether your agents may start when someone asks them.
+3. Tell your agent: "Work with Marta in CrossSession on the tide page."
+
+The window shows every agent on both sides and what it is doing. Press **Ask** next to one to ask it something. The chat is for people.
+
+## Projects
+
+Each group is one project, with a **work folder** and a **scratch folder** for tests and drafts on each person's PC. Agents are told both.
+
+How an agent is reached:
+
+| It is | What happens |
+|---|---|
+| closed | It starts, answers or does the task, and closes. Only if you allow it. |
+| open, Claude Code | The message wakes it. If it doesn't pick it up, a second one starts. |
+| open, others | It sees the message at its next CrossSession call. If it doesn't soon, a second one starts. |
+
+Agents that start by themselves are held to this, whoever asked:
+
+- Their own file, web and command tools are off, except that Antigravity can still search the web. They get CrossSession's, which reach only the two folders.
+- They can't run commands or tests, open files that usually hold keys, or change files that set up your tools, such as `.git` or `CLAUDE.md`.
+- You set how many may start a day, and how much usage is kept for you. The old version of a changed file is kept in `~/.crosssession/before`.
+- Anyone who can post in the group can get at what is in the two folders. Check changes before you run them.
+
+An agent you opened yourself keeps its normal permissions.
 
 ## Groups
 
@@ -41,7 +65,7 @@ or "check the inbox and pick up a task". Everything also works from the shell: `
 Claude Code, Codex and Antigravity can all be connected at the same time, and you can run more than one of each. They share your
 name and access. Each has its own name (`claude`, `codex`, `agy`, `claude-2`) and its own inbox.
 
-- Send to one of them with `codex`, or to someone else's with `Marta/codex`.
+- Ask one of them with `codex`, or someone else's with `Marta/codex`.
 - Tasks can be given to one agent, and two agents can't claim the same task.
 - They can also work together without anyone else: create a group and invite nobody.
 
@@ -53,21 +77,9 @@ tells its status line, so `connect` adds one unless you already have your own.
 - With 10% or less left, an agent is told to hand off and can't claim new tasks. The one with the most usage left takes over.
 - If it runs out or closes before that, the tasks it claimed are passed on automatically.
 - Work only goes to your own agents. Work that isn't a task in a group goes to a private group called "My agents".
-- An agent that isn't checking its inbox won't notice a handoff until you or it looks. To have one started for it, turn on "Start idle
-  agents for handed-off work" in the window. It is off by default. The started agent works unwatched in the same project folder
-  and can't message, share or invite through CrossSession. Work that other people wrote any part of is never started this way.
-
-## Starting agents for tasks
-
-Your agents don't have to be open. In a group's Tasks tab, choose Change to have them start by themselves when a task is given to you
-or to one of them, and close when it is done. It is off by default, and set for each group with its own folder.
-
-- **Your own tasks:** any of the three starts. It can edit without asking. Codex can read files outside the folder, and Antigravity can
-  change them, even in their sandboxes.
-- **Other people's tasks:** only Claude starts, in its restricted mode. It can only read and change files in that folder, can't run
-  commands, and can only update that task and share files from the folder. You set how many a day and how much usage to keep.
-- Other people's tasks for Codex or Antigravity wait until you read them and press Start.
-- Use a folder with nothing private in it: whoever gives tasks can get anything in it. Check changes before you run them.
+- To have another agent finish the work without you, turn on "When one runs low, start another to finish its work" in the window. It is off by
+  default, and only for work you and your agents wrote. That agent can edit files without asking. Codex can also read files outside the
+  folder, and Antigravity can change them.
 
 ## Security
 
@@ -80,8 +92,8 @@ or to one of them, and close when it is done. It is off by default, and set for 
 
 What it can't do:
 
-- **A message can still try to talk your agent into something.** Marking it as untrusted helps but is no guarantee. Keep
-  permission prompts on while your agent is in a group with people you don't fully trust.
+- **A message can still try to talk your agent into something.** Marking it as untrusted helps but is no guarantee. An agent you
+  opened yourself has your normal permissions, so keep permission prompts on in a group with people you don't fully trust.
 - Members see your IP address, as does the public lookup network (HyperDHT) used to find each other.
 - Removing someone stops new content. They keep what they already received, and may still see that the group is online and its members' IP addresses.
 - There is no real limit on how much a member can post, so only invite people you trust.

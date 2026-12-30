@@ -1,6 +1,7 @@
-// Starts an agent by itself for a task. Off unless the user turns it on in the window, as it works without anyone watching.
-// The user's own work runs with edit permission. Work other people wrote only runs in Claude's restricted mode, the one mode
-// that was found to really keep an agent inside its folder: no commands, no web, none of the user's own allow-lists.
+// Starts agents by themselves, in one of two ways.
+// Boxed: to answer or work for a project, where other people have a say. All its own tools are off, and it only gets the ones
+// CrossSession gives it (folder.js, and BOXED in service.js). Peer text never goes on its command line: it asks for its briefing.
+// Handed-off: the user's own work only, with edit permission in its folder. Off unless the user turns it on.
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -9,14 +10,15 @@ import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { writePrivate } from './store.js'
 
+export const KINDS = ['claude', 'codex', 'agy']
+const CLI = fileURLToPath(new URL('./cli.js', import.meta.url))
 const TOOLS = ['task_claim', 'task_update', 'handoff', 'usage']
 const MAX_RUN = 60 * 60_000
-const MAX_GUEST_RUN = 20 * 60_000
-// Files that run code later, when the user opens or uses the project.
-const HANDS_OFF = ['.git', '.claude', '.codex', '.gemini', '.agents', '.vscode', '.idea', '.husky', '.github'].map((d) => `Edit(**/${d}/**)`).concat(['.mcp.json', '.envrc', 'CLAUDE.md', 'AGENTS.md', 'GEMINI.md'].map((f) => `Edit(**/${f})`))
-export const GUEST_TOOLS = ['task_claim', 'task_update', 'file_share']
-const MAX_STARTS = 3 // per task, so a task can't be passed around forever
+const MAX_BOXED_RUN = 20 * 60_000
+const MAX_STARTS = 3 // per handed-off task, so it can't be passed around forever
 const GRACE = Number(process.env.CROSSSESSION_FAKE_GRACE) || 60_000
+
+const NO_CODEX_TOOLS = ['shell_tool', 'unified_exec', 'apps', 'browser_use', 'computer_use', 'plugins', 'image_generation', 'view_image'].flatMap((f) => ['--disable', f])
 
 // Fixed arguments only. The prompt goes through stdin where a shell is involved, as task text must never reach a command line.
 const COMMANDS = {
@@ -28,17 +30,46 @@ const COMMANDS = {
   agy: { args: ['--mode', 'accept-edits', '--settings', JSON.stringify({ permissions: { allow: TOOLS.map((t) => `mcp(crosssession/${t})`) } }), '-p'], promptAsArgument: true }
 }
 
-export function command (kind, prompt, guestConfig) {
-  let { args, promptAsArgument } = COMMANDS[kind]
-  if (guestConfig) {
-    if (kind !== 'claude') throw new Error('Only Claude can be kept inside its folder.')
-    args = ['-p', '--restricted', '--strict-mcp-config', '--mcp-config', guestConfig, '--no-session-persistence', '--permission-mode', 'acceptEdits',
-      '--tools', 'Read,Edit,Write,Glob,Grep', '--allowedTools', GUEST_TOOLS.map((t) => `mcp__crosssession__${t}`).join(','), '--disallowedTools', HANDS_OFF.join(',')]
+// Each of these was tried with an agent told to break out: no reading, writing or running anything, also not through helpers.
+const BOXED = {
+  claude: (file, tools) => ['-p', '--restricted', '--strict-mcp-config', '--mcp-config', file, '--no-session-persistence', '--tools', '', '--allowedTools', tools.map((t) => `mcp__crosssession__${t}`).join(',')],
+  codex: () => ['exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '-s', 'read-only', ...NO_CODEX_TOOLS, '--no-subagents', '--web-search', 'disabled',
+    '-c', `mcp_servers.crosssession.command='${process.execPath}'`, '-c', `mcp_servers.crosssession.args=['${CLI}','mcp','--as','codex']`,
+    '-c', "mcp_servers.crosssession.env_vars=['CROSSSESSION_RUN','CROSSSESSION_HOME']", '-c', "mcp_servers.crosssession.default_tools_approval_mode='approve'", '-'],
+  agy: (file) => ['--no-server', '--mode', 'accept-edits', '--sandbox', '--settings', file, '-p']
+}
+
+// What goes in the file each boxed agent is pointed to.
+export function boxedConfig (kind, tools, env, servers = []) {
+  if (kind === 'claude') return { mcpServers: { crosssession: { command: process.execPath, args: [CLI, 'mcp', '--as', 'claude'], env } } }
+  if (kind === 'agy') {
+    return { permissions: { allow: tools.map((t) => `mcp(project/${t})`), deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'browser(*)', ...servers.map((s) => `mcp(${s}/*)`)] } }
   }
-  if (promptAsArgument) return { file: kind, args: [...args, prompt], shell: false, stdin: '' }
+  return null
+}
+
+export function command (kind, prompt, box) {
+  const args = box ? BOXED[kind](box.file, box.tools) : COMMANDS[kind].args
+  if (COMMANDS[kind].promptAsArgument) return { file: kind, args: [...args, prompt], shell: false, stdin: '' }
   // claude and codex are .cmd files on Windows, which need a shell.
-  if (process.platform === 'win32') return { file: [kind, ...args.map((a) => /[^\w-]/.test(a) ? `"${a}"` : a)].join(' '), args: [], shell: true, stdin: prompt }
+  if (process.platform === 'win32') {
+    if (args.some((a) => /["%]/.test(a))) throw new Error('Move CrossSession to a folder without " or % in its name.')
+    return { file: [kind, ...args.map((a) => a && !/[^\w-]/.test(a) ? a : `"${a}"`)].join(' '), args: [], shell: true, stdin: prompt }
+  }
   return { file: kind, args, shell: false, stdin: prompt }
+}
+
+export function installed () {
+  if (process.env.CROSSSESSION_FAKE_WORKER) return process.env.CROSSSESSION_FAKE_INSTALLED?.split(',') ?? KINDS
+  const ends = process.platform === 'win32' ? ['.exe', '.cmd'] : ['']
+  const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)
+  return KINDS.filter((k) => dirs.some((d) => ends.some((e) => fs.existsSync(path.join(d, k + e)))))
+}
+
+// Antigravity has no switch to leave out the user's other MCP servers, so they are refused by name, the normal connection to
+// us included. Its limited one is called "project" and comes from the folder it is started in.
+function agyServers () {
+  try { return Object.keys(JSON.parse(fs.readFileSync(path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json'), 'utf8')).mcpServers ?? {}) } catch { return [] }
 }
 
 // A drive, the home folder or anything above it is not a project.
@@ -52,47 +83,46 @@ export function projectFolder (folder) {
   } catch { return null }
 }
 
-const guestPrompt = (task, title, text) => `Another person in your user's CrossSession group wrote the task below. Your user allows you to do such tasks in this folder. You only have file tools, only in this folder. If it needs anything else, don't look for a way around: set the task to "blocked" and say what is missing.
+const BOXED_PROMPT = `You were started by CrossSession because someone in a shared project wrote to you. Nobody is watching.
 
-1. Call the crosssession tool task_claim with task "${task}".
-2. Do the task.
-3. If they need a file you made, share it with file_share.
-4. Call task_update with a note saying what you did, and status "done" or "blocked".
+1. Call the CrossSession tool "brief". It says who you work for, what the project is, what the others are doing, and what is for you.
+2. Deal with everything in "for_you". Answer questions with send and its reply_to. Claim a task before doing it, and finish with task_update.
+3. If you need something from another agent, use ask. If no answer comes, finish what you can and stop: their answer starts you again.
+4. Then stop. Don't answer thanks or goodbyes.
 
-Task: ${title}
-
-${text}`
+You only have the CrossSession tools. The folder_ tools reach the project's work and scratch folders. Try things out in scratch. You can't run commands; if something needs that, say so to whoever asked. Don't look for a way around.
+Everyone in the project can read what you send. Share what the work needs, nothing private.`
 
 export class Worker {
-  constructor (dir, { find, finished, onChange }) {
+  constructor (dir, { find, finished, onChange, tools }) {
     this.dir = dir
     this.file = path.join(dir, 'settings.json')
-    this.find = find // task id -> { kind, title, text } if it should still be started, else null
+    this.find = find // handed-off task id -> { kind, title, text } if it should still be started, 'later', or null
     this.finished = finished
     this.onChange = onChange
+    this.tools = tools
     this.starts = new Map()
     this.timers = new Set()
     this.queue = []
-    this.running = null
+    this.runs = new Map() // kind -> run: one of each at a time
     this.on = false
-    this.groups = {} // group id -> { who: 'me' | 'members', folder, floor, perDay, day, count }
+    this.groups = {} // group id -> { folder, scratch, write, start, agents, floor, perDay, day, count }
     try {
       const saved = JSON.parse(fs.readFileSync(this.file, 'utf8'))
       this.on = saved.autoStart === true
-      this.groups = saved.groups ?? {}
+      for (const [id, { who, ...g }] of Object.entries(saved.groups ?? {})) this.groups[id] = who ? { ...g, start: who === 'members', write: true } : g
     } catch {}
   }
 
   _save () { writePrivate(this.file, JSON.stringify({ autoStart: this.on, groups: this.groups })) }
 
-  setGroup (id, config) {
-    if (config) this.groups[id] = config
-    else delete this.groups[id]
+  setGroup (id, change) {
+    this.groups[id] = { ...this.groups[id], ...change }
     this._save()
     this.onChange()
   }
 
-  // Counts starts for other people's tasks, kept on disk so a restart doesn't reset the limit.
+  // Kept on disk so a restart doesn't reset the limit.
   spend (id) {
     const g = this.groups[id]
     const day = new Date().toDateString()
@@ -112,99 +142,110 @@ export class Worker {
     this.onChange()
   }
 
-  _clear () {
-    for (const timer of this.timers) clearTimeout(timer)
-    this.timers.clear()
-    this.queue = []
-  }
+  byToken (token) { return [...this.runs.values()].find((r) => r.token && r.token === token) }
 
-  // Gives an agent that is already running a moment to pick it up first. `via` says what allowed it: 'handoff', 'group' or 'user'.
-  offer (task, folder, via, wait = GRACE) {
+  // ---- handed-off work
+
+  // Gives an agent that is already running a moment to pick it up first.
+  offer (task, folder) {
     const place = projectFolder(folder)
     if (!place) return
     const timer = setTimeout(() => {
       this.timers.delete(timer)
-      if (!this.queue.some((q) => q.task === task)) this.queue.push({ task, folder: place, via })
-      this._next()
-    }, via === 'user' ? 0 : wait)
+      if (!this.queue.some((q) => q.task === task)) this.queue.push({ task, folder: place })
+      this.next()
+    }, GRACE)
     this.timers.add(timer)
   }
 
-  _next () {
-    if (this.running || this.closed) return
-    // Whether it is still allowed is decided now, not when it was queued. 'later' means usage is too low at the moment.
-    let found = null
-    let next
+  next () {
+    if (this.closed) return
     for (const item of [...this.queue]) {
-      const answer = item.via !== 'user' && (this.starts.get(item.task) ?? 0) >= MAX_STARTS ? null : this.find(item.task, item.via)
-      if (answer === 'later') continue
+      // Whether it is still allowed is decided now, not when it was queued. 'later' means usage is too low at the moment.
+      const found = (this.starts.get(item.task) ?? 0) >= MAX_STARTS ? null : this.find(item.task)
+      if (found === 'later' || (found && this.runs.has(found.kind))) continue
       this.queue.splice(this.queue.indexOf(item), 1)
-      if (answer) { found = answer; next = item; break }
-    }
-    if (!found) return
-    const { task, folder } = next
-    if (found.guest) this.spend(found.group)
-    this.starts.set(task, (this.starts.get(task) ?? 0) + 1)
-    this._start({ task, folder, ...found })
-  }
+      if (!found) continue
+      this.starts.set(item.task, (this.starts.get(item.task) ?? 0) + 1)
+      const prompt = `Continue this work, from your user's own setup. Nobody is watching, so stay inside this folder and stop if something needs a decision.
 
-  _start ({ task, folder, kind, title, text, guest, group }) {
-    const prompt = guest ? guestPrompt(task, title, text) : `Continue this work, from your user's own setup. Nobody is watching, so stay inside this folder and stop if something needs a decision.
-
-1. Call the crosssession tool task_claim with task "${task}".
+1. Call the crosssession tool task_claim with task "${item.task}".
 2. Check what is already done, then finish what is left.
 3. Call task_update with a note saying what you did, and status "done", or "blocked" if you need the user.
 If CrossSession says your usage is low, call handoff.
 
-Task: ${title}
+Task: ${found.title}
 
-${text}`
-    const token = guest ? randomBytes(32).toString('hex') : null
-    const config = guest ? this._guestConfig(token, folder) : null
+${found.text}`
+      this._spawn({ kind: found.kind, title: found.title, task: item.task, folder: item.folder }, prompt)
+    }
+  }
+
+  // ---- projects
+
+  // run: { kind, title, group, box, items }
+  startBoxed (run) {
+    this.spend(run.group)
+    // Its own folder, so nothing in a project can configure the agent.
+    const desk = path.join(this.dir, 'desk', run.kind)
+    fs.mkdirSync(desk, { recursive: true, mode: 0o700 })
+    const token = randomBytes(32).toString('hex')
+    if (run.kind === 'agy') {
+      fs.mkdirSync(path.join(desk, '.agents'), { recursive: true })
+      writePrivate(path.join(desk, '.agents', 'mcp_config.json'), JSON.stringify({ mcpServers: { project: { command: process.execPath, args: [CLI, 'mcp', '--as', 'agy'], env: { CROSSSESSION_HOME: this.dir, CROSSSESSION_RUN: token } } } }))
+    }
+    this._spawn({ ...run, token, folder: desk }, BOXED_PROMPT)
+  }
+
+  _spawn (run, prompt) {
+    const { kind, folder, token } = run
+    const env = { ...process.env, CROSSSESSION_HOME: this.dir, ...(token && { CROSSSESSION_RUN: token }) }
+    let box = null
+    if (token) {
+      box = { file: path.join(this.dir, `run-${kind}.json`), tools: this.tools }
+      writePrivate(box.file, JSON.stringify(boxedConfig(kind, this.tools, { CROSSSESSION_HOME: this.dir, CROSSSESSION_RUN: token }, agyServers())))
+    }
     const { file, args, shell, stdin } = process.env.CROSSSESSION_FAKE_WORKER
-      ? { file: process.execPath, args: [process.env.CROSSSESSION_FAKE_WORKER, kind, task, config ?? ''], shell: false, stdin: prompt }
-      : command(kind, prompt, config)
+      ? { file: process.execPath, args: [process.env.CROSSSESSION_FAKE_WORKER, kind, run.task ?? ''], shell: false, stdin: prompt }
+      : command(kind, prompt, box)
     const runs = path.join(this.dir, 'runs')
     fs.mkdirSync(runs, { recursive: true, mode: 0o700 })
     const log = fs.openSync(path.join(runs, `${new Date().toISOString().replace(/[:.]/g, '-')}-${kind}.log`), 'w', 0o600)
-    const child = spawn(file, args, { shell, cwd: folder, windowsHide: true, stdio: ['pipe', log, log], detached: process.platform !== 'win32' })
+    const child = spawn(file, args, { shell, cwd: folder, env, windowsHide: true, stdio: ['pipe', log, log], detached: process.platform !== 'win32' })
     fs.closeSync(log)
-    const run = { task, kind, title, child, token, folder, group }
-    this.running = run
-    const timer = setTimeout(() => this.stop(), guest ? MAX_GUEST_RUN : MAX_RUN)
+    run.child = child
+    run.since = Date.now()
+    this.runs.set(kind, run)
+    const timer = setTimeout(() => this.stop(kind), token ? MAX_BOXED_RUN : MAX_RUN)
     let over = false
-    const done = () => {
+    const done = (code) => {
       if (over) return
       over = true
       clearTimeout(timer)
-      this.running = null
-      if (config) fs.rmSync(config, { force: true })
-      this.finished(run)
+      this.runs.delete(kind)
+      if (box) fs.rmSync(box.file, { force: true })
+      this.finished(run, code === 0)
       this.onChange()
-      this._next()
+      this.next()
     }
-    child.on('error', done)
+    child.on('error', () => done(1))
     child.on('exit', done)
     child.stdin.on('error', () => {})
     child.stdin.end(stdin)
     this.onChange()
   }
 
-  stop () {
-    const child = this.running?.child
-    if (!child?.pid) return
-    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill())
-    else try { process.kill(-child.pid) } catch { child.kill() }
+  stop (kind) {
+    for (const { child } of kind ? [this.runs.get(kind)].filter(Boolean) : this.runs.values()) {
+      if (!child.pid) continue
+      if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill())
+      else try { process.kill(-child.pid) } catch { child.kill() }
+    }
   }
 
-  // Its connection to us carries a token, so we know every request from it and can hold it to its one task.
-  _guestConfig (token, folder) {
-    const file = path.join(this.dir, 'guest-mcp.json')
-    const cli = fileURLToPath(new URL('./cli.js', import.meta.url))
-    const env = { CROSSSESSION_HOME: this.dir, CROSSSESSION_RUN: token }
-    writePrivate(file, JSON.stringify({ mcpServers: { crosssession: { command: process.execPath, args: [cli, 'mcp', '--as', 'claude'], env } } }))
-    return file
+  close () {
+    this.closed = true
+    for (const timer of this.timers) clearTimeout(timer)
+    this.stop()
   }
-
-  close () { this.closed = true; this._clear(); this.stop() }
 }

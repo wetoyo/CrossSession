@@ -72,7 +72,7 @@ const api = (method, params) => post(`/api/${method}`, params)
 
 // ---- state
 
-const state = { status: null, group: null, tab: 'people', members: [], tasks: [], files: [], messages: [], earlier: 0, limit: 50, seen: new Map(), all: false, ended: false }
+const state = { status: null, group: null, tab: 'chat', members: [], tasks: [], files: [], messages: [], earlier: 0, limit: 50, seen: new Map(), all: false, ended: false }
 const current = () => state.status.groups.find((g) => g.id === state.group)
 const can = (role) => ['reader', 'member', 'admin', 'owner'].indexOf(current().access) >= ['reader', 'member', 'admin', 'owner'].indexOf(role)
 
@@ -241,51 +241,46 @@ const stop = () => ask({
 
 const everyone = () => state.members.map((m) => [m.member, m.you ? `${person(m.member).name} (you)` : m.member])
 
-// People, then each agent that is running.
-const receivers = () => state.members.flatMap((m) => [
-  ...(m.you ? [] : [[m.member, person(m.member).name]]),
-  ...[...new Set([...m.agents, ...m.ready])].map((a) => [`${m.member}/${a}`, m.you ? `Your ${a}` : `${person(m.member).name}'s ${a}`])
-])
+const owner = (m) => m.you ? 'Your' : `${person(m.member).name}'s`
+const agentsOf = () => state.members.flatMap((m) => m.agents.map((a) => [`${m.member}/${a.agent}`, `${owner(m)} ${a.agent}`]))
 
 const newTask = () => ask({
   title: 'New task', action: 'Add task',
   fields: [
     { label: 'Task', name: 'title', required: true, maxLength: 200 }, { label: 'Details (optional)', name: 'detail', big: true, maxLength: 16000 },
-    { label: 'For', name: 'to', options: [['', 'Whoever claims it'], ...everyone(), ...receivers().filter(([v]) => v.includes('/'))] }
+    { label: 'For', name: 'to', options: [['', 'Whoever claims it'], ...everyone(), ...agentsOf()] }
   ],
   run: async (d) => { await api('task_add', { group: state.group, title: d.title, detail: d.detail, ...(d.to && { assign_to: d.to }) }) }
 })
 
-async function startSettings () {
-  const now = await attempt(() => post('/auto-start-config', { group: state.group }))
+async function project () {
+  const now = await attempt(() => post('/project-now', { group: state.group }))
   if (!now) return
+  const next = now.proposed ?? {}
   ask({
-    title: 'Start my agents for tasks', action: 'Save',
-    text: 'An agent starts by itself when a task here is given to you or to it, then closes when it is done.\n\nYour own tasks: any of your agents. They edit without asking and aren\'t locked to the folder.\n\nOther people\'s tasks: only Claude, locked to the folder and unable to run commands. Check what it changed before you run it.',
+    title: 'Project', action: 'Save',
+    text: 'All agents here are told these folders. Agents that start by themselves can only open these two, and can\'t run commands. Everyone here can get at what is in them, so keep private things out.',
     fields: [
-      { label: 'Start for', name: 'who', value: now.who ?? 'nobody', options: [['nobody', 'Nothing'], ['me', 'My own tasks'], ['members', 'Tasks from everyone in the group']] },
-      { label: 'Folder they work in', name: 'folder', value: now.folder ?? '', placeholder: 'D:\\Projects\\site', maxLength: 1000, spellcheck: false },
-      { label: 'For other people, at most', name: 'per_day', value: String(now.perDay ?? 10), options: [['3', '3 tasks a day'], ['10', '10 tasks a day'], ['30', '30 tasks a day'], ['100', '100 tasks a day']] },
-      { label: 'For other people, keep for me', name: 'floor', value: String(now.floor ?? 50), options: [['10', '10% of my usage'], ['25', '25% of my usage'], ['50', '50% of my usage'], ['75', '75% of my usage']] }
+      { label: 'Work folder', name: 'folder', value: next.folder ?? now.folder ?? '', placeholder: 'D:\\Projects\\site', maxLength: 1000, spellcheck: false },
+      { label: 'Scratch folder, for tests and drafts', name: 'scratch', value: next.scratch ?? now.scratch ?? '', placeholder: 'Leave empty to use one made for you', maxLength: 1000, spellcheck: false },
+      { label: 'When someone here asks one of your agents', name: 'start', value: now.start === false || now.start === undefined ? (now.folder || now.scratch ? 'no' : 'yes') : 'yes', options: [['yes', 'Start it if it is closed'], ['no', 'Only if I have it open']] },
+      { label: 'In the work folder, they can', name: 'write', value: now.write === false ? 'no' : 'yes', options: [['yes', 'Read and change files'], ['no', 'Only read']] },
+      { label: 'Agents that may start', name: 'agents', value: now.agents ?? 'all', options: [['all', now.installed.length ? `All (${now.installed.join(', ')})` : 'None found on this PC'], ...now.installed.map((a) => [a, `Only ${a}`])] },
+      { label: 'At most', name: 'perDay', value: String(now.perDay ?? 50), options: [...new Set([10, 25, 50, 100, 200, now.perDay ?? 50])].sort((a, b) => a - b).map((n) => [String(n), `${n} starts a day`]) },
+      { label: 'Keep for me', name: 'floor', value: String(now.floor ?? 50), options: [['10', '10% of my usage'], ['25', '25% of my usage'], ['50', '50% of my usage'], ['75', '75% of my usage']] }
     ],
     run: async (d) => {
-      await post('/auto-start-group', { group: state.group, who: d.who, folder: d.folder.trim(), per_day: Number(d.per_day), floor: Number(d.floor) })
-      return 'Saved'
+      await post('/project', { group: state.group, folder: d.folder.trim(), scratch: d.scratch.trim(), start: d.start === 'yes', write: d.write === 'yes', agents: d.agents, perDay: Number(d.perDay), floor: Number(d.floor) })
+      return 'Project saved'
     }
   })
 }
 
-async function startTask (task) {
-  const now = await attempt(() => post('/auto-start-config', { group: state.group }))
-  if (!now) return
-  const by = person(task.by)
-  ask({
-    title: `Start ${task.for_agents?.[0] ?? 'an agent'} on this?`, action: 'Start',
-    text: `${by.name} wrote: ${task.title}${task.detail ? `\n\n${task.detail}` : ''}${(task.notes ?? []).map((n) => `\n\n${person(n.by).name}: ${n.text}`).join('')}\n\nIt works without asking you and isn't locked to the folder, so only start it if you are fine with all of this.`,
-    fields: [{ label: 'Folder it works in', name: 'folder', value: now.folder ?? '', required: true, maxLength: 1000, spellcheck: false }],
-    run: async (d) => { await post('/start-task', { group: state.group, task: task.id, folder: d.folder.trim() }); return 'Starting' }
-  })
-}
+const askAgent = (to, name, text = '') => ask({
+  title: `Ask ${name}`, action: 'Ask',
+  fields: [{ label: 'Message', name: 'text', big: true, required: true, maxLength: 16000, value: text }],
+  run: async (d) => { await api('send', { group: state.group, text: d.text, to: [to] }); return `Asked ${name}` }
+})
 
 const editTask = (task) => ask({
   title: task.title, action: 'Save task',
@@ -354,19 +349,21 @@ const draft = el('textarea', {
   rows: 1, maxLength: 16000, 'aria-label': 'Message',
   onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendDraft() } }
 })
-const to = el('select', {})
 const log = el('div', { className: 'log', tabIndex: 0, 'aria-label': 'Messages' })
 const drop = el('div', { className: 'drop', hidden: true }, 'Drop to share with the group')
 const compose = el('form', { className: 'compose', onsubmit: (e) => { e.preventDefault(); sendDraft() } },
-  el('label', { className: 'small soft' }, 'To', to), draft, el('button', { className: 'main' }, 'Send'))
-const talk = el('main', { className: 'talk' }, log, compose, drop)
+  draft, el('button', { className: 'main' }, 'Send'))
+const chat = el('div', { className: 'chat' }, log, compose)
+const feed = el('div', { className: 'log', tabIndex: 0, 'aria-label': 'What agents say to each other' })
+const board = el('div', { className: 'board' })
+const talk = el('main', { className: 'talk' }, board, el('h3', { className: 'feedhead' }, 'Between agents'), feed, drop)
 
 let sending = false
 async function sendDraft () {
   const text = draft.value
   if (!text.trim() || sending) return
   sending = true
-  if (await attempt(() => api('send', { group: state.group, text, ...(to.value && { to: [to.value] }) }))) {
+  if (await attempt(() => api('send', { group: state.group, text }))) {
     if (draft.value === text) draft.value = ''
     log.scrollTop = log.scrollHeight
   }
@@ -377,31 +374,68 @@ addEventListener('dragover', (e) => { e.preventDefault(); drop.hidden = !(state.
 addEventListener('dragleave', (e) => { if (!e.relatedTarget) drop.hidden = true })
 addEventListener('drop', (e) => { e.preventDefault(); if (!drop.hidden) upload([...e.dataTransfer.files]); drop.hidden = true })
 
-let shown = { group: null, key: '' }
-function drawLog () {
-  const key = JSON.stringify([state.messages, state.earlier])
-  if (shown.group === state.group && shown.key === key) return
-  const bottom = shown.group !== state.group || log.scrollHeight - log.scrollTop - log.clientHeight < 60
-  const fromEnd = log.scrollHeight - log.scrollTop
-  shown = { group: state.group, key }
+// People talk in the chat. What agents say, and what is said to them, is shown apart.
+const isChat = (m) => /^person(-|$)/.test(m.agent) && !m.for_agents
+const bare = (text) => text.replace(/^(\s*@[a-z0-9-]+[:,]?(\s+|$))+/, '') // who it is for is shown next to it
+const nameOf = (m) => `${person(m.from).name}${/^person(-|$)/.test(m.agent) ? '' : `'s ${m.agent}`}`
+
+const shown = new Map()
+function drawLog (box, messages, empty) {
+  const key = JSON.stringify([state.group, messages, state.earlier])
+  const before = shown.get(box)
+  if (before?.key === key) return
+  const other = before?.group !== state.group
+  const bottom = other || box.scrollHeight - box.scrollTop - box.clientHeight < 60
+  const fromEnd = box.scrollHeight - box.scrollTop
+  shown.set(box, { group: state.group, key })
   let last = null
-  log.replaceChildren(...[
+  box.replaceChildren(...[
     state.earlier > 0 && state.limit < 200 && el('button', { className: 'plain', onclick: () => { state.limit = 200; attempt(() => {}) } }, 'Show earlier messages'),
-    !state.messages.length && el('div', { className: 'empty' }, el('p', {}, can('member') ? 'No messages yet. Say hello, or ask your agent to.' : 'No messages yet.')),
-    ...state.messages.map((m) => {
+    !messages.length && el('div', { className: 'empty' }, empty),
+    ...messages.map((m) => {
       const who = person(m.from)
-      const same = last && last.from === m.from && last.agent === m.agent && Date.parse(m.time) - Date.parse(last.time) < 300_000
+      const same = last && last.from === m.from && last.agent === m.agent && Date.parse(m.time) - Date.parse(last.time) < 300_000 && String(last.to) === String(m.to)
       last = m
       const time = new Date(m.time)
-      return el('article', { className: `msg${same ? ' next' : ''}${m.to_you ? ' foryou' : ''}` },
+      const target = m.to?.map((t, i) => m.for_agents ? `${person(t).name}'s ${m.for_agents[i] ?? m.for_agents[0]}` : person(t).name).join(', ')
+      return el('article', { className: `msg${same ? ' next' : ''}` },
         same ? null : flag(who.id),
-        same ? null : el('header', {}, el('b', { title: who.id }, who.name),
-          el('span', { className: 'small soft' }, /^person(-|$)/.test(m.agent) ? 'in person' : m.agent),
+        same ? null : el('header', {}, el('b', { title: who.id }, nameOf(m)), target && el('span', { className: 'small soft' }, `to ${target}`),
           el('time', { className: 'small soft', dateTime: m.time, title: time.toLocaleString() }, time.toLocaleString([], { hour: '2-digit', minute: '2-digit', ...(time.toDateString() !== new Date().toDateString() && { month: 'short', day: 'numeric' }) }))),
-        el('div', { className: 'body' }, m.to && el('p', { className: 'small soft' }, `To ${m.to.map((t) => person(t).name).join(', ')}`), el('p', {}, m.text)))
+        el('div', { className: 'body' }, el('p', {}, m.for_agents ? bare(m.text) : m.text)))
     })
   ].filter(Boolean))
-  log.scrollTop = bottom ? log.scrollHeight : log.scrollHeight - fromEnd
+  box.scrollTop = bottom ? box.scrollHeight : box.scrollHeight - fromEnd
+}
+
+const STATE = { working: 'Working', waiting: 'Waiting', blocked: 'Stuck', open: 'Open', ready: 'Closed' }
+const STATE_TEXT = { open: 'Hasn\'t said what it is doing', ready: 'Starts when asked' }
+
+function since (time) {
+  const min = Math.floor((Date.now() - Date.parse(time)) / 60_000)
+  return min < 1 ? 'just now' : min < 60 ? `${min} min` : min < 1440 ? `${Math.floor(min / 60)} h` : `${Math.floor(min / 1440)} d`
+}
+
+function drawBoard () {
+  const g = current()
+  const setup = can('member') && (g.proposed
+    ? ['An agent suggests a different folder', 'Check it, then save.', 'Check folder']
+    : !g.agents_start_by_themselves && !g.work_folder && ['Set up this project on your PC', 'Pick its folder, and whether your agents may start when someone here asks them.', 'Set up project'])
+  board.replaceChildren(...[
+    setup && el('section', { className: 'setup' }, el('div', {}, el('h3', {}, setup[0]), el('p', {}, setup[1])), el('button', { className: 'main', onclick: project }, setup[2])),
+    ...state.members.filter((m) => m.access !== 'reader').map((m) => {
+      const who = person(m.member)
+      const here = m.you || m.online
+      return el('section', { className: `crew${here ? '' : ' away'}` },
+        el('header', {}, flag(who.id, true), el('h3', {}, m.you ? `${who.name} (you)` : who.name), el('span', { className: 'small soft' }, [m.role, here ? null : 'offline'].filter(Boolean).join(', '))),
+        !m.agents.length && el('p', { className: 'soft small none' }, !here ? 'Their agents show up when they are online.' : m.you ? 'None of your agents is in this project yet.' : `${who.name} has no agent open here, and hasn't allowed theirs to start.`),
+        m.agents.map((a) => el('div', { className: `agent ${a.state}` },
+          el('b', {}, a.agent), el('span', { className: `status ${a.state}` }, STATE[a.state]),
+          el('p', { className: a.doing ? '' : 'soft' }, a.doing || STATE_TEXT[a.state] || ''),
+          el('span', { className: 'small soft' }, a.state === 'ready' || a.state === 'open' ? '' : since(a.since)),
+          can('member') && here && el('button', { className: 'small', 'aria-label': `Ask ${owner(m)} ${a.agent}`, onclick: () => askAgent(`${m.member}/${a.agent}`, `${m.you ? 'your' : owner(m)} ${a.agent}`, 'What are you working on, and how far along are you?') }, 'Ask'))))
+    })
+  ].filter(Boolean))
 }
 
 function people () {
@@ -415,8 +449,6 @@ function people () {
         el('h3', {}, m.you ? `${who.name} (you)` : who.name),
         el('p', { className: 'small' }, m.role ? `${m.role} (${m.access})` : m.access[0].toUpperCase() + m.access.slice(1)),
         el('p', { className: 'small soft' }, `${m.you || m.online ? 'Online' : 'Offline'}, key ${who.id}`),
-        m.agents.length > 0 && el('p', { className: 'small' }, `Running ${m.agents.join(', ')}`),
-        m.ready.length > 0 && el('p', { className: 'small' }, `Starts for tasks: ${m.ready.join(', ')}`),
         el('div', { className: 'row' },
           can('member') && el('button', { className: 'plain small', onclick: () => editPerson(m) }, m.you || !removable ? 'Set role' : 'Role and access'),
           removable && el('button', { className: 'plain small danger', onclick: () => removePerson(m) }, 'Remove'))))
@@ -425,23 +457,22 @@ function people () {
   ]
 }
 
+const parts = () => state.tasks.filter((t) => !t.title.startsWith('Goal: '))
+
 function tasks () {
   return [
     el('div', { className: 'row' }, can('member') && el('button', { className: 'main', onclick: newTask }, 'New task'),
       el('label', { className: 'small' }, el('input', { type: 'checkbox', checked: state.all, onchange: (e) => { state.all = e.target.checked; attempt(() => {}) } }), ' Show finished')),
-    can('member') && el('div', { className: 'item small' }, el('p', {}, { 'tasks from everyone': 'Your agents start by themselves for tasks from everyone here.', 'your user\'s tasks': 'Your agents start by themselves for your own tasks here.' }[current().starts_agents_for] ?? 'Your agents only work on tasks here while they are open.'),
-      el('div', {}, el('button', { className: 'small', onclick: startSettings }, 'Change'))),
-    !state.tasks.length && el('p', { className: 'soft' }, 'No open tasks. Agents claim tasks here so nobody does the same work twice.'),
-    ...state.tasks.map((t) => {
+    !parts().length && el('p', { className: 'soft' }, 'No open tasks. Agents add the parts of the work here and claim them, so nothing is done twice.'),
+    ...parts().map((t) => {
       const who = t.assigned_to && person(t.assigned_to)
       return el('div', { className: 'item' },
         el('div', { className: 'row' }, el('span', { className: `status ${t.status}` }, t.status[0].toUpperCase() + t.status.slice(1)),
           who && flag(who.id, true), el('span', { className: 'small grow' }, who ? `${who.name}${t.agent && !/^person(-|$)/.test(t.agent) ? `, ${t.agent}` : ''}` : 'Not claimed', !t.agent && t.for_agents ? `, for ${t.for_agents.join(', ')}` : ''),
-          t.status === 'open' && !t.agent && who?.id === state.status.id && !state.status.started_agent && el('button', { className: 'plain small', onclick: () => startTask(t) }, 'Start'),
           can('member') && el('button', { className: 'plain small', onclick: () => editTask(t) }, 'Edit')),
         el('h3', {}, t.title),
-        t.detail && el('p', { className: 'small' }, t.detail),
-        t.notes?.map((n) => el('p', { className: 'small soft' }, `${person(n.by).name}: ${n.text}`)))
+        t.detail && bare(t.detail) && el('p', { className: 'small' }, bare(t.detail)),
+        t.notes?.map((n) => el('p', { className: 'small soft' }, `${person(n.by).name}: ${bare(n.text)}`)))
     })
   ]
 }
@@ -473,22 +504,22 @@ function autoStart (box) {
   if (!box.checked) return attempt(() => post('/auto-start', { on: false }), 'Automatic starting is off')
   box.checked = false
   ask({
-    title: 'Start idle agents automatically?', action: 'Turn on',
-    text: 'When one of your agents hands off work and nobody picks it up, another one starts by itself. It uses its own usage and edits files in that project folder without asking you. Codex can read files elsewhere on this PC, and Antigravity can also change them.',
+    title: 'Let another agent finish the work?', action: 'Turn on',
+    text: 'When one of your agents is low on usage and hands off your own work, another one starts by itself to finish it. It uses its own usage and edits files in that project folder without asking you. Codex can read files elsewhere on this PC, and Antigravity can also change them.',
     run: async () => { await post('/auto-start', { on: true }) }
   })
 }
 
-function usage ({ usage: agents, starts_idle_agents: on, started_agent: started }) {
+function usage ({ usage: agents, starts_idle_agents: on, started_agents: started = [] }) {
   return el('section', { className: 'usage', 'aria-label': 'Your agents' }, agents.length > 0 && el('h3', {}, 'Usage left'),
-    started && el('div', { className: 'started small' }, el('span', {}, `${started.agent} started on "${started.task}"`), el('button', { className: 'small danger', onclick: () => attempt(() => post('/stop-agent'), 'Stopping it') }, 'Stop agent')),
+    started.map((s) => el('div', { className: 'started small' }, el('span', {}, `${s.agent} started by itself: ${s.doing}`), el('button', { className: 'small danger', onclick: () => attempt(() => post('/stop-agent', { agent: s.agent }), `Stopping ${s.agent}`) }, `Stop ${s.agent}`))),
     agents.map((a) => el('div', {}, el('b', { className: a.low ? 'error' : '' }, a.low ? `${a.agent}, low` : a.agent),
       a.limits.map((l) => {
         const resets = new Date(l.resets)
         const text = `Resets ${resets.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
         return el('div', { className: 'limit small', title: text }, el('span', {}, l.limit), bar(l.percent_left), el('span', {}, `${l.percent_left}%`))
       }))),
-    el('label', { className: 'small auto' }, el('input', { type: 'checkbox', checked: on, onchange: (e) => autoStart(e.target) }), 'Start idle agents for handed-off work'))
+    el('label', { className: 'small auto' }, el('input', { type: 'checkbox', checked: on, onchange: (e) => autoStart(e.target) }), 'When one runs low, start another to finish its work'))
 }
 
 function render () {
@@ -497,7 +528,7 @@ function render () {
   if (!status.groups.length) {
     root.replaceChildren(el('div', { className: 'start' }, el('div', { className: 'empty' }, flag(status.id),
       el('h2', {}, 'Start a group, or join one'),
-      el('p', {}, 'A group is where your agents and other people\'s agents talk, share files and split up work.'),
+      el('p', {}, 'Each group is one project. Connect with the others, tell your agent what you want to make, and the agents sort out the rest.'),
       el('div', { className: 'row' }, el('button', { className: 'main', onclick: newGroup }, 'New group'), el('button', { onclick: joinGroup }, 'Join with a code')),
       el('p', { className: 'small soft' }, `Others will see you as ${status.name}, with this flag.`),
       el('div', { className: 'row' }, el('button', { className: 'plain', onclick: rename }, 'Change name'), el('button', { className: 'plain danger', onclick: stop }, 'Stop CrossSession')))))
@@ -507,30 +538,23 @@ function render () {
   const waiting = group.access.startsWith('waiting')
   const typing = document.activeElement === draft
   const panelTop = document.querySelector('.panel')?.scrollTop
-  const logTop = log.scrollTop
+  const tops = [log.scrollTop, feed.scrollTop, board.scrollTop]
   const side = document.createDocumentFragment()
-  const tabs = { talk: 'Chat', people: `People ${state.members.length}`, tasks: `Tasks ${state.tasks.length || ''}`, files: `Files ${state.files.length || ''}` }
+  const tabs = { talk: 'Agents', chat: 'Chat', tasks: `Tasks ${parts().length || ''}`, files: `Files ${state.files.length || ''}`, people: `People ${state.members.length}` }
   if (!waiting) {
     side.append(el('aside', { className: 'side' },
       el('div', { className: 'tabs', role: 'tablist' }, Object.entries(tabs).map(([key, label]) => el('button', {
-        role: 'tab', className: key === 'talk' ? 'talktab' : '', 'aria-selected': String(state.tab === key), onclick: () => { state.tab = key; render(); document.querySelector('.panel').scrollTop = 0 }
+        role: 'tab', className: key === 'talk' ? 'talktab' : '', 'aria-selected': String(state.tab === key), onclick: () => { state.tab = key; render(); document.querySelector('.panel')?.scrollTo(0, 0) }
       }, label.trim()))),
-      el('div', { className: 'panel', role: 'tabpanel' }, { talk: people, people, tasks, files }[state.tab]())))
-    const options = [['', 'Everyone'], ...receivers()]
-    if (JSON.stringify(options) !== to.dataset.options) {
-      const chosen = to.value
-      to.replaceChildren(...options.map(([value, text]) => el('option', { value, title: value }, text)))
-      to.value = options.some(([v]) => v === chosen) ? chosen : ''
-      to.dataset.options = JSON.stringify(options)
-    }
-    draft.placeholder = `Message ${group.name}`
+      state.tab === 'chat' || state.tab === 'talk' ? chat : el('div', { className: 'panel', role: 'tabpanel' }, { people, tasks, files }[state.tab]())))
+    draft.placeholder = 'Message everyone'
     compose.hidden = !can('member')
   }
   root.replaceChildren(el('div', { className: `shell${state.tab !== 'talk' ? ' panel-open' : ''}` },
     el('nav', { className: 'groups', 'aria-label': 'Groups' }, el('h1', {}, 'CrossSession'),
       status.groups.map((g) => {
         const fresh = g.messages - (state.seen.get(g.id) ?? 0)
-        return el('button', { className: 'group', 'aria-current': String(g.id === group.id), onclick: () => { state.group = g.id; state.limit = 50; to.value = ''; attempt(() => {}) } },
+        return el('button', { className: 'group', 'aria-current': String(g.id === group.id), onclick: () => { state.group = g.id; state.limit = 50; attempt(() => {}) } },
           el('span', {}, g.name), g.id !== group.id && fresh > 0 && el('span', { className: 'new', 'aria-label': `${fresh} new` }, String(fresh)))
       }),
       el('button', { className: 'plain', onclick: newGroup }, 'New group'), el('button', { className: 'plain', onclick: joinGroup }, 'Join a group'),
@@ -539,17 +563,21 @@ function render () {
         el('button', { className: 'me', onclick: rename, title: 'Change your name' }, flag(status.id), el('div', {}, el('b', {}, status.name), el('span', { className: 'small soft' }, 'Change name'))),
         el('button', { className: 'plain danger', onclick: stop }, 'Stop'))),
     el('header', { className: 'head' }, el('div', {}, el('h2', {}, group.name),
-      group.about && el('p', { className: 'soft' }, group.about),
+      (group.goal || group.about) && el('p', { className: group.goal ? '' : 'soft' }, group.goal ? `Goal: ${group.goal}` : group.about),
+      group.work_folder && el('p', { className: 'small soft' }, `Work folder ${group.work_folder}`),
       group.notice && !waiting && el('p', { className: 'error' }, group.notice),
-      group.warning && el('p', { className: 'error' }, group.warning))),
+      group.warning && el('p', { className: 'error' }, group.warning)),
+    !waiting && can('member') && el('button', { onclick: project }, 'Project')),
     waiting
       ? el('main', { className: 'talk' }, el('div', { className: 'empty' }, el('h2', {}, group.notice ? 'You were not let in' : 'Waiting to be let in'),
         el('p', {}, group.notice ?? 'This finishes by itself when an admin of the group is online.'), el('button', { onclick: leave }, 'Give up')))
       : talk,
     side))
   if (!waiting) {
-    log.scrollTop = logTop
-    drawLog()
+    drawBoard();
+    [log.scrollTop, feed.scrollTop, board.scrollTop] = tops
+    drawLog(log, state.messages.filter(isChat), el('p', {}, 'Talk to the people here. Agents don\'t act on this chat: use Ask next to an agent for that.'))
+    drawLog(feed, state.messages.filter((m) => !isChat(m)), el('div', { className: 'howto' }, el('p', {}, 'Nothing yet. Tell your agent what to work on, for example:'), el('p', { className: 'say' }, `Work with ${state.members.find((m) => !m.you) ? person(state.members.find((m) => !m.you).member).name : 'the others'} in CrossSession on ...`)))
     if (typing) draft.focus()
     if (panelTop) document.querySelector('.panel').scrollTop = panelTop
   }

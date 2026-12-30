@@ -27,11 +27,10 @@ const HEADERS = {
   'Cache-Control': 'no-store'
 }
 
-const AUTO = z.strictObject({
-  group: z.string().max(120), who: z.enum(['nobody', 'me', 'members']), folder: z.string().max(1000),
-  floor: z.number().int().min(10).max(90), per_day: z.number().int().min(1).max(200)
+const PROJECT = z.strictObject({
+  group: z.string().max(120), folder: z.string().max(1000), scratch: z.string().max(1000), write: z.boolean(), start: z.boolean(), agents: z.enum(['all', 'claude', 'codex', 'agy']),
+  floor: z.number().int().min(10).max(90), perDay: z.number().int().min(1).max(500)
 })
-const START = z.strictObject({ group: z.string().max(120), task: z.string().max(64), folder: z.string().max(1000) })
 
 class HttpError extends Error { constructor (status, message) { super(message); this.status = status } }
 
@@ -114,23 +113,18 @@ export class Ui {
       this.service.worker.set(on)
       return {}
     }
-    if (url.pathname === '/auto-start-group') {
-      const { group, ...config } = AUTO.parse(await body(req))
-      this.service.autoStartIn(group, config)
+    if (url.pathname === '/project') {
+      const { group, ...config } = PROJECT.parse(await body(req))
+      this.service.setProject(group, config)
       return {}
     }
-    if (url.pathname === '/auto-start-config') {
-      const { group } = await body(req)
-      return this.service.worker.groups[this.service.group(group).id] ?? {}
-    }
-    if (url.pathname === '/start-task') {
-      const { group, task, folder } = START.parse(await body(req))
-      this.service.startNow(group, task, folder)
-      return {}
+    if (url.pathname === '/project-now') {
+      const g = this.service.group((await body(req)).group)
+      return { ...this.service.worker.groups[g.id], installed: this.service.installed, scratchNow: this.service.scratch(g) }
     }
     if (url.pathname === '/stop-agent') {
-      await body(req)
-      this.service.worker.stop()
+      const { agent } = await body(req)
+      this.service.worker.stop(z.enum(['claude', 'codex', 'agy']).parse(agent))
       return {}
     }
     if (url.pathname === '/show-downloads') {
