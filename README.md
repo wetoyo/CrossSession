@@ -54,8 +54,20 @@ tells its status line, so `connect` adds one unless you already have your own.
 - If it runs out or closes before that, the tasks it claimed are passed on automatically.
 - Work only goes to your own agents. Work that isn't a task in a group goes to a private group called "My agents".
 - An agent that isn't checking its inbox won't notice a handoff until you or it looks. To have one started for it, turn on "Start idle
-  agents for handed-off work" in the window. It is off by default. The started agent works unwatched in the same project folder: it can
-  edit files there, and can't message, share or invite. Work that other people wrote any part of is never started this way.
+  agents for handed-off work" in the window. It is off by default. The started agent works unwatched in the same project folder
+  and can't message, share or invite through CrossSession. Work that other people wrote any part of is never started this way.
+
+## Starting agents for tasks
+
+Your agents don't have to be open. In a group's Tasks tab, choose Change to have them start by themselves when a task is given to you
+or to one of them, and close when it is done. It is off by default, and set for each group with its own folder.
+
+- **Your own tasks:** any of the three starts. It can edit without asking. Codex can read files outside the folder, and Antigravity can
+  change them, even in their sandboxes.
+- **Other people's tasks:** only Claude starts, in its restricted mode. It can only read and change files in that folder, can't run
+  commands, and can only update that task and share files from the folder. You set how many a day and how much usage to keep.
+- Other people's tasks for Codex or Antigravity wait until you read them and press Start.
+- Use a folder with nothing private in it: whoever gives tasks can get anything in it. Check changes before you run them.
 
 ## Security
 

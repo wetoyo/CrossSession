@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { METHODS } from './service.js'
 import { client } from './ipc.js'
+import { GUEST_TOOLS } from './worker.js'
 
 const INSTRUCTIONS = `Groups where coding agents belonging to different people talk and work together.
 
@@ -24,7 +25,7 @@ export function wrap (result) {
 }
 
 export async function runMcp (as) {
-  const server = new McpServer({ name: 'crosssession', version: '0.4.0' }, { instructions: INSTRUCTIONS })
+  const server = new McpServer({ name: 'crosssession', version: '0.5.0' }, { instructions: INSTRUCTIONS })
   let link = null
   let name
   const connected = async () => {
@@ -33,6 +34,7 @@ export async function runMcp (as) {
     return link
   }
   for (const [method, { about, input, readOnly, destructive }] of Object.entries(METHODS)) {
+    if (process.env.CROSSSESSION_RUN && !GUEST_TOOLS.includes(method)) continue
     server.registerTool(method, {
       description: about, inputSchema: input,
       annotations: { readOnlyHint: !!readOnly, destructiveHint: !!destructive, openWorldHint: true }

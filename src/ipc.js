@@ -54,7 +54,7 @@ export async function serve (dir, service) {
     const send = lines(socket, (msg) => {
       if (!session) {
         if (!same(msg.mac, mac(key, 'client', nonce, msg.nonce))) return socket.destroy()
-        session = service.session(msg.client, { was: msg.was, folder: msg.folder })
+        session = service.session(msg.client, { was: msg.was, folder: msg.folder, run: msg.run })
         return send({ mac: mac(key, 'server', nonce, msg.nonce), name: session.agent })
       }
       // Opening the window is for the person at this PC, so it isn't one of the operations agents get as tools.
@@ -104,7 +104,7 @@ function connect (dir, client, was) {
     const send = lines(socket, (msg) => {
       if (!nonce) {
         nonce = String(msg.nonce)
-        return send({ client, was, folder: process.cwd(), nonce: mine, mac: mac(token(dir), 'client', nonce, mine) })
+        return send({ client, was, folder: process.cwd(), run: process.env.CROSSSESSION_RUN, nonce: mine, mac: mac(token(dir), 'client', nonce, mine) })
       }
       if (!ready) {
         if (!same(msg.mac, mac(token(dir), 'server', nonce, mine))) return socket.destroy()

@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { pipeline } from 'node:stream/promises'
 import { Transform } from 'node:stream'
+import { z } from 'zod'
 import { MAX_FILE } from './log.js'
 
 const WEB = fileURLToPath(new URL('./web/', import.meta.url))
@@ -23,6 +24,12 @@ const HEADERS = {
   'Cross-Origin-Resource-Policy': 'same-origin',
   'Cache-Control': 'no-store'
 }
+
+const AUTO = z.strictObject({
+  group: z.string().max(120), who: z.enum(['nobody', 'me', 'members']), folder: z.string().max(1000),
+  floor: z.number().int().min(10).max(90), per_day: z.number().int().min(1).max(200)
+})
+const START = z.strictObject({ group: z.string().max(120), task: z.string().max(64), folder: z.string().max(1000) })
 
 class HttpError extends Error { constructor (status, message) { super(message); this.status = status } }
 
@@ -103,6 +110,20 @@ export class Ui {
       const { on } = await body(req)
       if (typeof on !== 'boolean') throw new HttpError(400, 'Expected on or off.')
       this.service.worker.set(on)
+      return {}
+    }
+    if (url.pathname === '/auto-start-group') {
+      const { group, ...config } = AUTO.parse(await body(req))
+      this.service.autoStartIn(group, config)
+      return {}
+    }
+    if (url.pathname === '/auto-start-config') {
+      const { group } = await body(req)
+      return this.service.worker.groups[this.service.group(group).id] ?? {}
+    }
+    if (url.pathname === '/start-task') {
+      const { group, task, folder } = START.parse(await body(req))
+      this.service.startNow(group, task, folder)
       return {}
     }
     if (url.pathname === '/stop-agent') {

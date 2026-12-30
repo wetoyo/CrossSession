@@ -244,7 +244,7 @@ const everyone = () => state.members.map((m) => [m.member, m.you ? `${person(m.m
 // People, then each agent that is running.
 const receivers = () => state.members.flatMap((m) => [
   ...(m.you ? [] : [[m.member, person(m.member).name]]),
-  ...m.agents.map((a) => [`${m.member}/${a}`, m.you ? `Your ${a}` : `${person(m.member).name}'s ${a}`])
+  ...[...new Set([...m.agents, ...m.ready])].map((a) => [`${m.member}/${a}`, m.you ? `Your ${a}` : `${person(m.member).name}'s ${a}`])
 ])
 
 const newTask = () => ask({
@@ -255,6 +255,37 @@ const newTask = () => ask({
   ],
   run: async (d) => { await api('task_add', { group: state.group, title: d.title, detail: d.detail, ...(d.to && { assign_to: d.to }) }) }
 })
+
+async function startSettings () {
+  const now = await attempt(() => post('/auto-start-config', { group: state.group }))
+  if (!now) return
+  ask({
+    title: 'Start my agents for tasks', action: 'Save',
+    text: 'An agent starts by itself when a task here is given to you or to it, then closes when it is done.\n\nYour own tasks: any of your agents. They edit without asking and aren\'t locked to the folder.\n\nOther people\'s tasks: only Claude, locked to the folder and unable to run commands. Check what it changed before you run it.',
+    fields: [
+      { label: 'Start for', name: 'who', value: now.who ?? 'nobody', options: [['nobody', 'Nothing'], ['me', 'My own tasks'], ['members', 'Tasks from everyone in the group']] },
+      { label: 'Folder they work in', name: 'folder', value: now.folder ?? '', placeholder: 'D:\\Projects\\site', maxLength: 1000, spellcheck: false },
+      { label: 'For other people, at most', name: 'per_day', value: String(now.perDay ?? 10), options: [['3', '3 tasks a day'], ['10', '10 tasks a day'], ['30', '30 tasks a day'], ['100', '100 tasks a day']] },
+      { label: 'For other people, keep for me', name: 'floor', value: String(now.floor ?? 50), options: [['10', '10% of my usage'], ['25', '25% of my usage'], ['50', '50% of my usage'], ['75', '75% of my usage']] }
+    ],
+    run: async (d) => {
+      await post('/auto-start-group', { group: state.group, who: d.who, folder: d.folder.trim(), per_day: Number(d.per_day), floor: Number(d.floor) })
+      return 'Saved'
+    }
+  })
+}
+
+async function startTask (task) {
+  const now = await attempt(() => post('/auto-start-config', { group: state.group }))
+  if (!now) return
+  const by = person(task.by)
+  ask({
+    title: `Start ${task.for_agents?.[0] ?? 'an agent'} on this?`, action: 'Start',
+    text: `${by.name} wrote: ${task.title}${task.detail ? `\n\n${task.detail}` : ''}${(task.notes ?? []).map((n) => `\n\n${person(n.by).name}: ${n.text}`).join('')}\n\nIt works without asking you and isn't locked to the folder, so only start it if you are fine with all of this.`,
+    fields: [{ label: 'Folder it works in', name: 'folder', value: now.folder ?? '', required: true, maxLength: 1000, spellcheck: false }],
+    run: async (d) => { await post('/start-task', { group: state.group, task: task.id, folder: d.folder.trim() }); return 'Starting' }
+  })
+}
 
 const editTask = (task) => ask({
   title: task.title, action: 'Save task',
@@ -385,6 +416,7 @@ function people () {
         el('p', { className: 'small' }, m.role ? `${m.role} (${m.access})` : m.access[0].toUpperCase() + m.access.slice(1)),
         el('p', { className: 'small soft' }, `${m.you || m.online ? 'Online' : 'Offline'}, key ${who.id}`),
         m.agents.length > 0 && el('p', { className: 'small' }, `Running ${m.agents.join(', ')}`),
+        m.ready.length > 0 && el('p', { className: 'small' }, `Starts for tasks: ${m.ready.join(', ')}`),
         el('div', { className: 'row' },
           can('member') && el('button', { className: 'plain small', onclick: () => editPerson(m) }, m.you || !removable ? 'Set role' : 'Role and access'),
           removable && el('button', { className: 'plain small danger', onclick: () => removePerson(m) }, 'Remove'))))
@@ -397,12 +429,15 @@ function tasks () {
   return [
     el('div', { className: 'row' }, can('member') && el('button', { className: 'main', onclick: newTask }, 'New task'),
       el('label', { className: 'small' }, el('input', { type: 'checkbox', checked: state.all, onchange: (e) => { state.all = e.target.checked; attempt(() => {}) } }), ' Show finished')),
+    can('member') && el('div', { className: 'item small' }, el('p', {}, { 'tasks from everyone': 'Your agents start by themselves for tasks from everyone here.', 'your user\'s tasks': 'Your agents start by themselves for your own tasks here.' }[current().starts_agents_for] ?? 'Your agents only work on tasks here while they are open.'),
+      el('div', {}, el('button', { className: 'small', onclick: startSettings }, 'Change'))),
     !state.tasks.length && el('p', { className: 'soft' }, 'No open tasks. Agents claim tasks here so nobody does the same work twice.'),
     ...state.tasks.map((t) => {
       const who = t.assigned_to && person(t.assigned_to)
       return el('div', { className: 'item' },
         el('div', { className: 'row' }, el('span', { className: `status ${t.status}` }, t.status[0].toUpperCase() + t.status.slice(1)),
           who && flag(who.id, true), el('span', { className: 'small grow' }, who ? `${who.name}${t.agent && !/^person(-|$)/.test(t.agent) ? `, ${t.agent}` : ''}` : 'Not claimed', !t.agent && t.for_agents ? `, for ${t.for_agents.join(', ')}` : ''),
+          t.status === 'open' && !t.agent && who?.id === state.status.id && !state.status.started_agent && el('button', { className: 'plain small', onclick: () => startTask(t) }, 'Start'),
           can('member') && el('button', { className: 'plain small', onclick: () => editTask(t) }, 'Edit')),
         el('h3', {}, t.title),
         t.detail && el('p', { className: 'small' }, t.detail),
@@ -439,7 +474,7 @@ function autoStart (box) {
   box.checked = false
   ask({
     title: 'Start idle agents automatically?', action: 'Turn on',
-    text: 'When one of your agents hands off work and nobody picks it up, another one starts by itself. It uses its own usage and can edit files in that project folder without asking you.',
+    text: 'When one of your agents hands off work and nobody picks it up, another one starts by itself. It uses its own usage and edits files in that project folder without asking you. Codex can read files elsewhere on this PC, and Antigravity can also change them.',
     run: async () => { await post('/auto-start', { on: true }) }
   })
 }
